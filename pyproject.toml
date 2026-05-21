@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=61"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.6.0,<0.12"]
+build-backend = "uv_build"
 
 [project]
 name = "qdms"
@@ -20,8 +20,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage="https://github.com/aaronlockhartdev/qdms"
+Homepage = "https://github.com/aaronlockhartdev/qdms"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["nanovllm*"]
+[tool.uv.build-backend]
+module-root = ""
+module-name = ["inference", "training"]
