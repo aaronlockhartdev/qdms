@@ -78,6 +78,14 @@ class DataConfig:
 
 
 @dataclass
+class QuantizationConfig:
+    enabled: bool = False
+    compute_dtype: str = "bfloat16"
+    double_quant: bool = True
+    quant_type: str = "nf4"
+
+
+@dataclass
 class HFTrainerConfig:
     output_dir: str = "outputs/default"
     run_name: str | None = None
@@ -113,6 +121,7 @@ class TrainingConfig:
     dms: DMSConfig
     data: DataConfig
     hf_trainer: HFTrainerConfig
+    quantization: QuantizationConfig
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "TrainingConfig":
@@ -128,8 +137,15 @@ class TrainingConfig:
         dms_cfg = DMSConfig(**raw.get("dms", {}))
         data_cfg = DataConfig(**raw.get("data", {}))
         hf_cfg = HFTrainerConfig(**raw.get("hf_trainer", {}))
+        quant_cfg = QuantizationConfig(**raw.get("quantization", {}))
 
-        return cls(model=model_cfg, dms=dms_cfg, data=data_cfg, hf_trainer=hf_cfg)
+        return cls(
+            model=model_cfg,
+            dms=dms_cfg,
+            data=data_cfg,
+            hf_trainer=hf_cfg,
+            quantization=quant_cfg,
+        )
 
     def to_hf_training_arguments(self) -> dict[str, Any]:
         """Convert hf_trainer section to dict suitable for HFTrainingArguments."""
@@ -150,7 +166,7 @@ class TrainingConfig:
             "logging_steps": cfg.logging_steps,
             "gradient_checkpointing": cfg.gradient_checkpointing,
             "tf32": cfg.tf32,
-"bf16": cfg.bf16,
+            "bf16": cfg.bf16,
             "adam_beta1": cfg.adam_beta1,
             "adam_beta2": cfg.adam_beta2,
             "max_grad_norm": cfg.max_grad_norm,

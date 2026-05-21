@@ -48,4 +48,15 @@ hf_trainer:
   adam_beta2: 0.95
   max_grad_norm: 1.0
   seed: 42
+  fsdp: "full_shard offload"
+  fsdp_config:
+    use_orig_params: true
+    sync_module_states: true
+    activation_checkpointing: true
   resume_from_checkpoint:       # null = fresh start, "auto" = latest, or explicit path
+
+quantization:
+  enabled: true
+  compute_dtype: float32
+  double_quant: true
+  quant_type: nf4

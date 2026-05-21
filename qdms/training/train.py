@@ -19,15 +19,14 @@ from qdms.core.logging import get_logger
 from qdms.training.config import TrainingConfig
 from qdms.training.data import ConfiguredTokenizer, DataBlend, parse_blend_string
 from qdms.training.engine import (
-    CombinedModel,
     DistillationModelArguments,
     DMSDMSConfig,
     DMSTrainerState,
     ModelArguments,
     ModifiedTrainer,
+    distillation_forward,
     dms_schedule,
     get_student_model,
-    get_teacher_model,
     get_tokenizer,
     setup_compile_limit,
 )
@@ -100,24 +99,9 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
         )
 
     logger.info("Loading student model")
-    student_model = get_student_model(dist_args, dms_engine_cfg)
-
-    logger.info("Loading teacher model (eviction disabled)")
-    teacher_model = get_teacher_model(dist_args)
+    student_model = get_student_model(dist_args, dms_engine_cfg, cfg.quantization)
 
     trainer_state = DMSTrainerState()
-
-    combined_model = CombinedModel(
-        student_model=student_model,
-        teacher_model=teacher_model,
-        trainer_state=trainer_state,
-        dms_schedule_fn=make_dms_schedule,
-        student_is_teacher=True,
-        tokenizer=tokenizer,
-        process_vocab_using_chunk=data_cfg.process_vocab_using_chunk,
-        forward_fn_kwargs_student={},
-        forward_fn_kwargs_teacher={},
-    )
 
     hf_args_dict = cfg.to_hf_training_arguments()
     if resume_from_checkpoint is not None:
@@ -147,11 +131,13 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
 
     trainer = ModifiedTrainer(
         trainer_state=trainer_state,
-        model=combined_model,
+        tokenizer=tokenizer,
+        dms_schedule_fn=make_dms_schedule,
+        process_vocab_using_chunk=data_cfg.process_vocab_using_chunk,
+        model=student_model,
         args=training_args,
         train_dataset=data_blend,
         data_collator=data_collator,
-        compute_loss_func=None,
     )
 
     trainer_state.set_trainer(trainer)

@@ -22,6 +22,7 @@ inference = ["triton>=3.0.0", "flash-attn"]
 training = [
     "datasets>=3.0.0",
     "accelerate>=1.0.0",
+    "bitsandbytes>=0.43.0",
     "pyyaml>=6.0",
     "numpy>=2.0.0",
     "tqdm>=4.0.0",
@@ -55,6 +56,13 @@ select = ["E", "F", "W", "I", "UP", "B", "C4", "W292"]
 dev = [
     "ruff>=0.15.14",
     "ty>=0.0.38",
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "smoke: quick smoke tests for basic verification",
+    "e2e: full end-to-end tests with real models and data",
 ]
 
 [tool.uv.extra-build-dependencies]

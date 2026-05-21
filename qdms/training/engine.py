@@ -506,6 +506,7 @@ def setup_compile_limit(compile_limit: int = 72):
 def get_student_model(
     model_args: DistillationModelArguments,
     dms_cfg: DMSDMSConfig,
+    quant_cfg: Any,
 ) -> Qwen3ForCausalLM:
     """Load and configure a student model for DMS distillation training."""
     dtype = _dtype_from_string(model_args.student.dtype)
@@ -514,9 +515,32 @@ def get_student_model(
         f"with dtype {dtype}"
     )
 
+    from transformers import BitsAndBytesConfig
+
+    extra_load_kwargs: dict[str, Any] = {}
+    if quant_cfg.enabled:
+        logger.info(
+            f"Quantization enabled: {quant_cfg.quant_type} "
+            f"compute_dtype={quant_cfg.compute_dtype} "
+            f"double_quant={quant_cfg.double_quant}"
+        )
+        extra_load_kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=_dtype_from_string(quant_cfg.compute_dtype),
+            bnb_4bit_use_double_quant=quant_cfg.double_quant,
+            bnb_4bit_quant_type=quant_cfg.quant_type,
+            bnb_4bit_quant_storage=_dtype_from_string(quant_cfg.compute_dtype),
+        )
+
+    # When using FSDP with quantization, load on CPU to let FSDP handle device placement.
+    # BitsAndBytes defaults to device_map="auto" which places on cuda:0 and breaks multi-GPU FSDP.
+    if quant_cfg.enabled:
+        extra_load_kwargs["device_map"] = "cpu"
+
     model: Qwen3ForCausalLM = Qwen3ForCausalLM.from_pretrained(
         model_args.student.model_name_or_path,
         torch_dtype=dtype,
+        **extra_load_kwargs,
     )
 
     if dms_cfg.separate_alpha:
@@ -526,33 +550,14 @@ def get_student_model(
                 param.data.zero_()
 
     model = inject_dms_into_model(model, dms_cfg)
+
+    # Mark as having adapters attached so transformers Trainer allows fine-tuning
+    # a quantized model. Our DMS adapters are trainable parameters injected into
+    # the attention layers.
+    if quant_cfg.enabled:
+        model._hf_peft_config_loaded = True
+
     model.train()
-    return model
-
-
-def get_teacher_model(
-    model_args: DistillationModelArguments,
-) -> Qwen3ForCausalLM:
-    """Load a teacher model for DMS distillation training.
-
-    The teacher runs with eviction disabled (dms_disable_eviction=True)
-    to produce reference logits without KV cache compression.
-    """
-    dtype = _dtype_from_string(model_args.teacher.dtype)
-    logger.info(
-        f"Loading teacher model from {model_args.teacher.model_name_or_path} "
-        f"with dtype {dtype} (eviction disabled)"
-    )
-
-    config = Qwen3Config.from_pretrained(model_args.teacher.model_name_or_path)
-    config.dms_disable_eviction = True
-
-    model: Qwen3ForCausalLM = Qwen3ForCausalLM.from_pretrained(
-        model_args.teacher.model_name_or_path,
-        torch_dtype=dtype,
-        config=config,
-    )
-    model.eval()
     return model
 
 
@@ -688,12 +693,95 @@ class HumanReadableProgressCallback(ProgressCallback):
 class ModifiedTrainer(Trainer):
     """Modified HuggingFace Trainer that gathers DMS logs across distributed processes."""
 
-    def __init__(self, trainer_state: DMSTrainerState, **kwargs):
+    def __init__(
+        self,
+        trainer_state: DMSTrainerState,
+        tokenizer: PreTrainedTokenizerBase,
+        dms_schedule_fn: Callable[[int], tuple[float, float]],
+        process_vocab_using_chunk: int,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.trainer_state = trainer_state
+        self.tokenizer = tokenizer
+        self.dms_schedule_fn = dms_schedule_fn
+        self.process_vocab_using_chunk = process_vocab_using_chunk
         self.remove_callback(ProgressCallback)
         self.add_callback(HumanReadableProgressCallback())
         self.add_callback(DMSGradAccCallback(trainer_state))
+
+    def create_accelerator_and_postprocess(self) -> None:
+        """Create accelerator and configure FSDP to only wrap trainable adapter layers."""
+        super().create_accelerator_and_postprocess()
+
+        if self.is_fsdp_enabled:
+            import functools
+            from torch.distributed.fsdp.wrap import lambda_auto_wrap_policy
+
+            def _adapter_wrap_policy(module):
+                # Only wrap leaf modules that have a trainable weight parameter.
+                # This avoids wrapping quantized backbone layers which contain
+                # integer dtype tensors that FSDP cannot flatten.
+                is_leaf = len(list(module.named_children())) == 0
+                has_weight = getattr(module, "weight", None) is not None
+                is_trainable = has_weight and module.weight.requires_grad
+                return is_leaf and is_trainable
+
+            fsdp_plugin = self.accelerator.state.fsdp_plugin
+            fsdp_plugin.auto_wrap_policy = functools.partial(
+                lambda_auto_wrap_policy, lambda_fn=_adapter_wrap_policy
+            )
+
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        input_ids = inputs["input_ids"]
+        attention_mask = inputs["attention_mask"]
+        extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")}
+
+        result = distillation_forward(
+            student_model=model,
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            tokenizer=self.tokenizer,
+            dms_schedule_fn=self.dms_schedule_fn,
+            current_step=self.trainer_state.step,
+            grad_acc_step=self.trainer_state.grad_acc_step,
+            process_index=self.trainer_state.process_index,
+            process_vocab_using_chunk=self.process_vocab_using_chunk,
+            forward_fn_kwargs_student={},
+            forward_fn_kwargs_teacher={},
+            **extra,
+        )
+
+        self.trainer_state.update_logs(
+            {key: value.detach().clone().cpu().item() for key, value in result.items()}
+        )
+
+        return (result["loss"], result) if return_outputs else result["loss"]
+
+    def save_model(self, output_dir: str | None = None, _internal_call: bool = False):
+        """Save only DMS adapter weights, never the full backbone.
+
+        Unwraps FSDP/DataParallel wrappers first.
+        """
+        import os
+
+        if output_dir is None:
+            output_dir = self.args.output_dir
+        os.makedirs(output_dir, exist_ok=True)
+
+        model = self.model
+        if hasattr(model, "module"):
+            model = model.module
+
+        state_dict = model.state_dict()
+        adapter_state_dict = {}
+        for key, value in state_dict.items():
+            if "dms_proj_alpha" in key:
+                adapter_state_dict[key] = value
+
+        save_path = os.path.join(output_dir, "adapter_model.bin")
+        torch.save(adapter_state_dict, save_path)
+        logger.info(f"Saved adapter weights to {save_path} ({len(adapter_state_dict)} tensors)")
 
     def log(self, logs: dict[str, float], start_time: float | None = None):
         custom_logs = dict(**self.trainer_state.logs)
@@ -787,13 +875,11 @@ def calc_lm_loss(
 
 def distillation_forward(
     student_model: Qwen3ForCausalLM,
-    teacher_model: Qwen3ForCausalLM | None,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
     dms_schedule_fn: Callable[[int], tuple[float, float]],
     process_index: int,
     tokenizer: PreTrainedTokenizerBase,
-    student_is_teacher: bool,
     current_step: int,
     grad_acc_step: int,
     process_vocab_using_chunk: int,
@@ -801,21 +887,19 @@ def distillation_forward(
     forward_fn_kwargs_teacher: dict[str, Any],
     **kwargs: Any,
 ):
-    """Run the distillation forward pass with student and teacher models.
+    """Run the distillation forward pass with the student as its own teacher.
 
-    The teacher runs with eviction disabled (dms_state with dms_teacher_mode=True)
-    to produce reference logits. The student runs with Gumbel-noise-perturbed eviction
+    The teacher run uses eviction disabled (dms_state with dms_teacher_mode=True)
+    to produce reference logits. The student run uses Gumbel-noise-perturbed eviction
     decisions. Only the student model receives gradients.
 
     Args:
         student_model: Student model with DMS adapter.
-        teacher_model: Teacher model or None if student_is_teacher.
         input_ids: Input token IDs.
         attention_mask: Boolean attention mask (True = not masked).
         dms_schedule_fn: Callable(step) -> (target_frac_to_close, cr).
         process_index: Process index in distributed training (for noise seeding).
         tokenizer: Tokenizer for detecting EOS tokens.
-        student_is_teacher: If True, use student as teacher (zero-shot teacher).
         current_step: Current global training step.
         grad_acc_step: Current gradient accumulation step within this step.
         process_vocab_using_chunk: Chunk size for vocabulary in distillation loss.
@@ -864,20 +948,13 @@ def distillation_forward(
             dms_teacher_mode=True,
         )
 
-        if student_is_teacher:
-            assert teacher_model is None
-            teacher_output = student_model(
-                input_ids,
-                attention_mask,
-                dms_state=dms_state_teacher,
-                **forward_fn_kwargs_teacher,
-                **kwargs,
-            )
-        else:
-            assert teacher_model is not None
-            teacher_output = teacher_model(
-                input_ids, attention_mask, **forward_fn_kwargs_teacher, **kwargs
-            )
+        teacher_output = student_model(
+            input_ids,
+            attention_mask,
+            dms_state=dms_state_teacher,
+            **forward_fn_kwargs_teacher,
+            **kwargs,
+        )
         teacher_logits = teacher_output.logits
 
     student_output = student_model(
@@ -931,71 +1008,3 @@ def distillation_forward(
     }
 
     return result
-
-
-class CombinedModel(torch.nn.Module):
-    """Combined student-teacher model wrapper for DMS distillation training.
-
-    Provides a single forward interface that runs both student and teacher,
-    aggregates logs, and returns a dict of metrics suitable for HFTrainer.
-    """
-
-    def __init__(
-        self,
-        student_model: Qwen3ForCausalLM,
-        teacher_model: Qwen3ForCausalLM | None,
-        trainer_state: DMSTrainerState,
-        dms_schedule_fn: Callable[[int], tuple[float, float]],
-        student_is_teacher: bool,
-tokenizer: PreTrainedTokenizerBase,
-        process_vocab_using_chunk: int,
-        forward_fn_kwargs_student: dict[str, Any] | None = None,
-        forward_fn_kwargs_teacher: dict[str, Any] | None = None,
-    ):
-        super().__init__()
-        self.forward_fn_kwargs_student = forward_fn_kwargs_student or {}
-        self.forward_fn_kwargs_teacher = forward_fn_kwargs_teacher or {}
-        self.student_is_teacher = student_is_teacher
-        self.student_model = student_model
-        if self.student_is_teacher:
-            self.teacher_model = None
-        else:
-            self.teacher_model = teacher_model
-            for param in self.teacher_model.parameters():  # type: ignore
-                param.requires_grad = False
-        self.trainer_state = trainer_state
-        self.dms_schedule_fn = dms_schedule_fn
-        self.tokenizer = tokenizer
-        self.process_vocab_using_chunk = process_vocab_using_chunk
-
-    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor, **kwargs: Any):
-        result = distillation_forward(
-            student_model=self.student_model,
-            teacher_model=self.teacher_model,
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            dms_schedule_fn=self.dms_schedule_fn,
-            process_index=self.trainer_state.process_index,
-            tokenizer=self.tokenizer,
-            student_is_teacher=self.student_is_teacher,
-            current_step=self.trainer_state.step,
-            grad_acc_step=self.trainer_state.grad_acc_step,
-            process_vocab_using_chunk=self.process_vocab_using_chunk,
-            forward_fn_kwargs_student=self.forward_fn_kwargs_student,
-            forward_fn_kwargs_teacher=self.forward_fn_kwargs_teacher,
-            **kwargs,
-        )
-
-        self.trainer_state.update_logs(
-            {key: value.detach().clone().cpu().item() for key, value in result.items()}
-        )
-
-        return result
-
-    def get_parameters_to_optimize(self):
-        return tuple(param for param in self.student_model.parameters() if param.requires_grad)
-
-    def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None):
-        self.student_model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs=gradient_checkpointing_kwargs
-        )
