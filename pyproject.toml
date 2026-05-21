@@ -10,18 +10,31 @@ license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
 description = "quantized DMS inference and training"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10,<3.15"
 dependencies = [
     "torch>=2.4.0",
-    "triton>=3.0.0",
     "transformers>=4.51.0",
-    "flash-attn",
     "xxhash",
+    "datasets>=3.0.0",
+    "accelerate>=1.0.0",
+    "pyyaml>=6.0",
+    "numpy>=2.0.0",
+    "tqdm>=4.0.0",
 ]
+
+[project.optional-dependencies]
+inference = ["triton>=3.0.0", "flash-attn"]
 
 [project.urls]
 Homepage = "https://github.com/aaronlockhartdev/qdms"
 
 [tool.uv.build-backend]
 module-root = ""
-module-name = ["inference", "training"]
+module-name = ["qdms", "inference"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4"]
