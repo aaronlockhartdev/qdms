@@ -1,14 +1,24 @@
 # AGENTS.md
 
+## Fundamental rules
+
+1. Ask, don't assume. If something is unclear, ask before writing a single line. Never make silent assumptions about intent, architecture, or requirements.
+
+2. Simplest solution first. Always implement the simplest thing that could work. Do not add abstractions or flexibility that weren't explicitly requested.
+
+3. Don't touch unrelated code. If a file or function is not directly part of the current task, do not modify it, even if you think it could be improved.
+
+4. Flag uncertainty explicitly. If you are not confident about an approach or technical detail, say so before proceeding. Confidence without certainty causes more damage than admitting a gap.
+
 ## Context initialization
 
 Before doing any work, read these files in order:
 
 1. **`CONTEXT.md`** — domain language, module boundaries, relationships, and flagged ambiguities. Internalize the _Avoid_ notes under each term.
 2. **`docs/adr/`** — architectural decisions that explain _why_ the codebase is shaped the way it is. Read all ADRs; they're short by design.
-3. **The DMS paper** (`/tmp/Inference-Time Hyper-Scaling with KV Cache Compression.md`) — the algorithm this entire project implements. Skim the abstract and Sections 1–3 for the core idea; dig into details when implementing specific components.
-4. **NVIDIA's reference implementation** (`/tmp/Model-Optimizer/experimental/dms/`) — the clean-room target for `qdms.training`. Read `ARCHITECTURE.md` and skim `dms/*.py` to understand the design before writing anything.
-5. **nano-vllm** (`/tmp/nano-vllm/`) — the upstream for `qdms.inference`. Read its source to understand the patterns the inference engine follows.
+3. **The DMS paper** (`./reference/Inference-Time Hyper-Scaling with KV Cache Compression.md`) — the algorithm this entire project implements. Skim the abstract and Sections 1–3 for the core idea; dig into details when implementing specific components.
+4. **NVIDIA's reference implementation** (`./reference/Model-Optimizer/experimental/dms/`) — the clean-room target for `qdms.training`. Read `ARCHITECTURE.md` and skim `dms/*.py` to understand the design before writing anything.
+5. **nano-vllm** (`./reference/nano-vllm/`) — the upstream for `qdms.inference`. Read its source to understand the patterns the inference engine follows.
 
 When uncertain about a term, cross-reference `CONTEXT.md` before asking. When `CONTEXT.md` contradicts what you observe in the code, surface it — one of them is wrong.
 

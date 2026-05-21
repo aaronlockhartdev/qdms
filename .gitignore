@@ -193,3 +193,6 @@ $RECYCLE.BIN/
 
 # Training output
 outputs/
+
+# AI reference materials
+reference/

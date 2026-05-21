@@ -12,6 +12,7 @@ from transformers import (
     AutoTokenizer,
     PreTrainedModel,
     PreTrainedTokenizerBase,
+    ProgressCallback,
     Trainer,
     TrainerCallback,
 )
@@ -654,12 +655,44 @@ class DMSGradAccCallback(TrainerCallback):
         self.trainer_state.increment_grad_acc_step()
 
 
+_HUMAN_LABELS: dict[str, str] = {
+    "loss": "loss",
+    "grad_norm": "gnorm",
+    "learning_rate": "lr",
+    "gl_distil_loss": "distil",
+    "gl_dms_loss": "dms",
+    "gl_dms_target_frac": "t_ev",
+    "gl_dms_closed_frac": "ev",
+    "gl_dms_target_cr": "tcr",
+    "gl_dms_cr": "acr",
+    "gl_input_tokens": "len",
+    "epoch": "epoch",
+}
+
+
+class HumanReadableProgressCallback(ProgressCallback):
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if state.is_world_process_zero and self.training_bar is not None:
+            _ = logs.pop("total_flos", None) if logs else None
+            step = state.global_step
+            parts = []
+            for key, label in _HUMAN_LABELS.items():
+                val = logs.get(key) if logs else None
+                if val is None:
+                    continue
+                if isinstance(val, (int, float)):
+                    parts.append(f"{label}={val:g}")
+            self.training_bar.write(f"[step {step}] {' | '.join(parts)}")
+
+
 class ModifiedTrainer(Trainer):
     """Modified HuggingFace Trainer that gathers DMS logs across distributed processes."""
 
     def __init__(self, trainer_state: DMSTrainerState, **kwargs):
         super().__init__(**kwargs)
         self.trainer_state = trainer_state
+        self.remove_callback(ProgressCallback)
+        self.add_callback(HumanReadableProgressCallback())
         self.add_callback(DMSGradAccCallback(trainer_state))
 
     def log(self, logs: dict[str, float], start_time: float | None = None):
@@ -675,7 +708,11 @@ class ModifiedTrainer(Trainer):
         for key, value in zip(names, values, strict=True):
             logs["gl_" + key] = value
 
-        super().log(logs=logs, start_time=start_time)
+        if self.state.epoch is not None:
+            logs["epoch"] = self.state.epoch
+        output = {**logs, "step": self.state.global_step}
+        self.state.log_history.append(output)
+        self.callback_handler.on_log(self.args, self.state, self.control, logs)
 
 
 @torch.compile()
