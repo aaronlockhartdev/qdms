@@ -15,6 +15,11 @@ dependencies = [
     "torch>=2.4.0",
     "transformers>=4.51.0",
     "xxhash",
+]
+
+[project.optional-dependencies]
+inference = ["triton>=3.0.0", "flash-attn"]
+training = [
     "datasets>=3.0.0",
     "accelerate>=1.0.0",
     "pyyaml>=6.0",
@@ -22,15 +27,12 @@ dependencies = [
     "tqdm>=4.0.0",
 ]
 
-[project.optional-dependencies]
-inference = ["triton>=3.0.0", "flash-attn"]
-
 [project.urls]
 Homepage = "https://github.com/aaronlockhartdev/qdms"
 
 [tool.uv.build-backend]
 module-root = ""
-module-name = ["qdms", "inference"]
+module-name = ["qdms"]
 
 [tool.ruff]
 line-length = 88
@@ -38,3 +40,6 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4"]
+
+[tool.uv.extra-build-dependencies]
+flash-attn = [{ requirement = "torch", match-runtime = true }]

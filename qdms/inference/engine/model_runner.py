@@ -4,12 +4,12 @@ import torch.distributed as dist
 from multiprocessing.synchronize import Event
 from multiprocessing.shared_memory import SharedMemory
 
-from nanovllm.config import Config
-from nanovllm.engine.sequence import Sequence
-from nanovllm.models.qwen3 import Qwen3ForCausalLM
-from nanovllm.layers.sampler import Sampler
-from nanovllm.utils.context import set_context, get_context, reset_context
-from nanovllm.utils.loader import load_model
+from qdms.inference.config import Config
+from qdms.inference.engine.sequence import Sequence
+from qdms.inference.models.qwen3 import Qwen3ForCausalLM
+from qdms.inference.layers.sampler import Sampler
+from qdms.inference.utils.context import set_context, get_context, reset_context
+from qdms.inference.utils.loader import load_model
 
 
 class ModelRunner:
@@ -40,11 +40,11 @@ class ModelRunner:
 
         if self.world_size > 1:
             if rank == 0:
-                self.shm = SharedMemory(name="nanovllm", create=True, size=2**20)
+                self.shm = SharedMemory(name="qdms_inference", create=True, size=2**20)
                 dist.barrier()
             else:
                 dist.barrier()
-                self.shm = SharedMemory(name="nanovllm")
+                self.shm = SharedMemory(name="qdms_inference")
                 self.loop()
 
     def exit(self):

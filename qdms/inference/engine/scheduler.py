@@ -1,8 +1,8 @@
 from collections import deque
 
-from nanovllm.config import Config
-from nanovllm.engine.sequence import Sequence, SequenceStatus
-from nanovllm.engine.block_manager import BlockManager
+from qdms.inference.config import Config
+from qdms.inference.engine.sequence import Sequence, SequenceStatus
+from qdms.inference.engine.block_manager import BlockManager
 
 
 class Scheduler:

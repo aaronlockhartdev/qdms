@@ -5,11 +5,11 @@ from tqdm.auto import tqdm
 from transformers import AutoTokenizer
 import torch.multiprocessing as mp
 
-from nanovllm.config import Config
-from nanovllm.sampling_params import SamplingParams
-from nanovllm.engine.sequence import Sequence
-from nanovllm.engine.scheduler import Scheduler
-from nanovllm.engine.model_runner import ModelRunner
+from qdms.inference.config import Config
+from qdms.inference.sampling_params import SamplingParams
+from qdms.inference.engine.sequence import Sequence
+from qdms.inference.engine.scheduler import Scheduler
+from qdms.inference.engine.model_runner import ModelRunner
 
 
 class LLMEngine:

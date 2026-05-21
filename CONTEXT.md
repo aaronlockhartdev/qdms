@@ -60,16 +60,14 @@ _Avoid_: "heterogeneous sparsity" (too vague)
 
 ## Modules
 
-- **[qdms.inference](./inference/)** — DMS-aware inference serving engine (currently: nano-vllm style with `nanovllm.*` namespace; needs rename and DMS support)
-- **[qdms.training](./training/)** — DMS adapter training pipeline (not yet built; heavy reference to NVIDIA's DMS code, implemented from scratch)
-- **qdms (core)** — Shared DMS primitives used by both modules: combined paged+contiguous cache, eviction-aware gating, attention dispatch (not yet created; factored out from NVIDIA's `dms/{cache,cache_paged,core,attention}.py`)
+- **`qdms.core`** — Shared DMS primitives used by both modules: combined paged+contiguous cache, eviction-aware gating, attention dispatch (FlexAttention training mode), Gumbel-sigmoid gating, training state types.
+- **`qdms.training`** — DMS adapter retrofitting pipeline: YAML config, multi-dataset blending, logit distillation loss, DMS schedule (linear CR ramp), HuggingFace Trainer integration. Install with `uv sync --extra training`.
+- **`qdms.inference`** — DMS-aware inference serving engine built from nano-vllm. Install with `uv sync --extra inference`.
 
 ## Flagged ambiguities
 
 - **Weight quantization scheme**: Undecided. Backbone model quantization (GPTQ, AWQ, bitsandbytes, or custom) will be added after full-precision training pipeline is proven.
 - **AQUA-KV integration order**: DMS eviction + AQUA-KV KV cache quantization is planned but deferred until DMS is mature. The interaction between per-head variable-length KV and AQUA-KV's layer-predictive linear models needs design work.
-- **"nanovllm" namespace**: Inference module currently uses `nanovllm.*` internally — needs rename to `qdms.inference.*`.
-- **Shared core package location**: The shared DMS cache/attention primitives need a home — either a top-level `qdms/` directory or factored into both `inference/` and `training/` with a shared dependency. Lean toward a top-level package.
 
 ## Example dialogue
 
