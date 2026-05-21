@@ -190,3 +190,6 @@ $RECYCLE.BIN/
 .settings/
 *.sublime-workspace
 *.sublime-project
+
+# Training output
+outputs/

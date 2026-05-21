@@ -12,6 +12,13 @@ Before doing any work, read these files in order:
 
 When uncertain about a term, cross-reference `CONTEXT.md` before asking. When `CONTEXT.md` contradicts what you observe in the code, surface it — one of them is wrong.
 
+## Running commands
+
+All commands should be executed inside the devcontainer. If the devcontainer is not running, start it with `devcontainer up`.
+
+Prefix all commands with `devcontainer exec --workspace-folder .`, for example:
+- `devcontainer exec --workspace-folder . uv run accelerate launch -m qdms.training --config qdms/training/configs/qwen3_1.7b.yaml`
+
 ## Universal practices
 
 ### Understand before editing

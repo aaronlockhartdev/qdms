@@ -43,6 +43,10 @@ class ModelConfig:
     name: str = "Qwen/Qwen3-0.6B"
     dtype: str = "bfloat16"
 
+    @property
+    def model_name_or_path(self) -> str:
+        return self.name
+
 
 @dataclass
 class DMSConfig:
@@ -146,8 +150,7 @@ class TrainingConfig:
             "logging_steps": cfg.logging_steps,
             "gradient_checkpointing": cfg.gradient_checkpointing,
             "tf32": cfg.tf32,
-            "bf16": cfg.bf16,
-            "save_safetensors": cfg.save_safetensors,
+"bf16": cfg.bf16,
             "adam_beta1": cfg.adam_beta1,
             "adam_beta2": cfg.adam_beta2,
             "max_grad_norm": cfg.max_grad_norm,

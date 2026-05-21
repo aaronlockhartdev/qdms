@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -109,6 +110,15 @@ def _add_dms_adapter_to_layer(
     layer.dms_tau = dms_cfg.tau
     layer.dms_alpha_per = dms_cfg.alpha_per
     layer.layer_idx = layer_idx
+
+    layer.self_attn.dms_proj_alpha = layer.dms_proj_alpha
+    layer.self_attn.dms_proj_alpha_norm = layer.dms_proj_alpha_norm
+    layer.self_attn.dms_alpha_scale = dms_cfg.alpha_scale
+    layer.self_attn.dms_initial_alpha_offset = dms_cfg.initial_alpha_offset
+    layer.self_attn.dms_window_size = dms_cfg.window_size
+    layer.self_attn.dms_disable_eviction = dms_cfg.disable_eviction
+    layer.self_attn.dms_tau = dms_cfg.tau
+    layer.self_attn.dms_alpha_per = dms_cfg.alpha_per
 
     for name, param in layer.named_parameters():
         if "dms_proj_alpha" in name or "dms_" in name:
@@ -353,17 +363,21 @@ def _make_attention_forward_dms_aware(orig_forward, config, dms_cfg, layer_idx: 
         num_kv_heads = config.num_key_value_heads
         gqa_factor = config.num_attention_heads // num_kv_heads
 
-        q_states = self.q_norm(self.q_proj(post_attn_norm_hidden_states)).view(
+        q_states = self.q_proj(post_attn_norm_hidden_states).view(
             batch, seq_len, -1, head_dim
         ).transpose(1, 2)
-        k_states = self.k_norm(self.k_proj(post_attn_norm_hidden_states)).view(
+        q_states = self.q_norm(q_states)
+        k_states = self.k_proj(post_attn_norm_hidden_states).view(
             batch, seq_len, -1, head_dim
         ).transpose(1, 2)
+        k_states = self.k_norm(k_states)
         v_states = self.v_proj(post_attn_norm_hidden_states).view(
             batch, seq_len, -1, head_dim
         ).transpose(1, 2)
 
         q_states, k_states = apply_rotary_pos_emb(q_states, k_states, position_embeddings[0], position_embeddings[1])
+
+        q_flash = q_states.reshape(batch * num_kv_heads, gqa_factor, seq_len, head_dim).transpose(1, 2)
 
         if self.dms_proj_alpha is not None:
             decision_logits = (
@@ -403,7 +417,7 @@ def _make_attention_forward_dms_aware(orig_forward, config, dms_cfg, layer_idx: 
             decision_logits = torch.full_like(decision_logits, fill_value=-1000.0)
 
         attn_output = dms_attention_train_mode(
-            q_flash=q_states.transpose(1, 2),
+            q_flash=q_flash,
             k=k_states,
             v=v_states,
             decision_logits=decision_logits,
@@ -412,7 +426,8 @@ def _make_attention_forward_dms_aware(orig_forward, config, dms_cfg, layer_idx: 
             window_size=self.dms_window_size,
         )
 
-        attn_output = attn_output.transpose(1, 2).reshape(
+        attn_output = attn_output.transpose(1, 2)
+        attn_output = attn_output.reshape(
             batch, seq_len, num_kv_heads * gqa_factor * head_dim
         ).contiguous()
         attn_output = self.o_proj(attn_output)
@@ -643,6 +658,54 @@ class DMSGradAccCallback(TrainerCallback):
 
     def on_substep_end(self, *args, **kwargs):
         self.trainer_state.increment_grad_acc_step()
+
+
+class TrainingLogCallback(TrainerCallback):
+    """Write raw JSON stats and a human-readable statline on every log step."""
+
+    _HUMAN_LABELS: dict[str, str] = {
+        "loss": "loss",
+        "grad_norm": "gnorm",
+        "learning_rate": "lr",
+        "gl_distil_loss": "distil",
+        "gl_dms_loss": "dms",
+        "gl_dms_target_frac": "t_ev",
+        "gl_dms_closed_frac": "ev",
+        "gl_dms_target_cr": "tcr",
+        "gl_dms_cr": "acr",
+        "gl_input_tokens": "len",
+        "epoch": "epoch",
+    }
+
+    def __init__(self, output_dir: str, config_dict: dict[str, Any]):
+        self.output_dir = Path(output_dir)
+        self.config_dict = config_dict
+        self._config_written = False
+
+    def on_train_begin(self, trainer, *args, **kwargs):
+        if dist.is_initialized() and dist.get_rank() != 0:
+            return
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.output_dir / "training_log.json"
+        with open(log_path, "w") as f:
+            f.write(json.dumps({"type": "config", **self.config_dict}) + "\n")
+        self._config_written = True
+
+    def on_log(self, trainer, logs: dict[str, Any], *args, **kwargs):
+        if dist.is_initialized() and dist.get_rank() != 0:
+            return
+        step = trainer.state.global_step
+        log_path = self.output_dir / "training_log.json"
+        with open(log_path, "a") as f:
+            f.write(json.dumps({"step": step, **logs}) + "\n")
+        parts = []
+        for key, label in self._HUMAN_LABELS.items():
+            val = logs.get(key)
+            if val is None:
+                continue
+            if isinstance(val, (int, float)):
+                parts.append(f"{label}={val:g}")
+        print(f"[step {step}] {' | '.join(parts)}")
 
 
 class ModifiedTrainer(Trainer):

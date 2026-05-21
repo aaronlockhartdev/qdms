@@ -4,13 +4,6 @@
 model:
   name: Qwen/Qwen3-1.7B
   dtype: float32
-  forward_fn_kwargs:
-    train_attn_kwargs:
-      kernel_options:
-        BLOCK_M1: 16
-        BLOCK_M2: 16
-        BLOCK_N1: 16
-        BLOCK_N2: 16
 
 dms:
   alpha_scale: 100.0
@@ -27,7 +20,7 @@ dms:
 data:
   blend: "OpenR1Math220k:1.0"
   train_samples: 4000
-  max_length: 8192
+  max_length: 1024
   concat_always_start_new: true
   process_vocab_using_chunk: 4096
   tokenizer_kwargs:
@@ -38,7 +31,7 @@ hf_trainer:
   run_name: dms_qwen3_1.7b_small
   max_steps: 544
   per_device_train_batch_size: 1
-  gradient_accumulation_steps: 16
+  gradient_accumulation_steps: 4
   learning_rate: 3.0e-5
   weight_decay: 0.0
   warmup_steps: 0
@@ -51,14 +44,8 @@ hf_trainer:
   gradient_checkpointing: false
   tf32: false
   bf16: true
-  save_safetensors: false
   adam_beta1: 0.9
   adam_beta2: 0.95
   max_grad_norm: 1.0
   seed: 42
-  fsdp: "full_shard offload"
-  fsdp_config:
-    use_orig_params: true
-    sync_module_states: true
-    activation_checkpointing: true
   resume_from_checkpoint:       # null = fresh start, "auto" = latest, or explicit path

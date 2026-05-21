@@ -25,6 +25,7 @@ from qdms.training.engine import (
     DMSTrainerState,
     DMSGradAccCallback,
     ModifiedTrainer,
+    TrainingLogCallback,
     dms_schedule,
     get_student_model,
     get_teacher_model,
@@ -134,16 +135,42 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
     training_args = TrainingArguments(**hf_args_dict)
 
     compute_dtype = torch.bfloat16 if trainer_cfg.bf16 else torch.float32
+    pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+
+    def data_collator(batch):
+        input_ids = [x["input_ids"] for x in batch]
+        attention_masks = [x["attention_mask"] for x in batch]
+        max_len = max(len(ids) for ids in input_ids)
+
+        padded_input_ids = torch.stack([
+            torch.cat([torch.tensor(ids, dtype=torch.long), torch.zeros(max_len - len(ids), dtype=torch.long)])
+            for ids in input_ids
+        ])
+        padded_attention_mask = torch.stack([
+            torch.cat([torch.tensor(mask, dtype=torch.bool), torch.zeros(max_len - len(mask), dtype=torch.bool)])
+            for mask in attention_masks
+        ])
+        return {
+            "input_ids": padded_input_ids,
+            "attention_mask": padded_attention_mask,
+        }
+
     trainer = ModifiedTrainer(
         trainer_state=trainer_state,
         model=combined_model,
         args=training_args,
         train_dataset=data_blend,
-        data_collator=lambda batch: {
-            "input_ids": torch.tensor([x["input_ids"] for x in batch], dtype=torch.long),
-            "attention_mask": torch.tensor([x["attention_mask"] for x in batch], dtype=torch.bool),
-        },
+        data_collator=data_collator,
         compute_loss_func=None,
+    )
+
+    from dataclasses import asdict
+
+    trainer.add_callback(
+        TrainingLogCallback(
+            output_dir=cfg.hf_trainer.output_dir,
+            config_dict=asdict(cfg),
+        )
     )
 
     trainer_state.set_trainer(trainer)
