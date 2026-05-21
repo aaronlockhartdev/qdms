@@ -1,15 +1,17 @@
 import atexit
 from dataclasses import fields
 from time import perf_counter
+from typing import Any
+
+import torch.multiprocessing as mp
 from tqdm.auto import tqdm
 from transformers import AutoTokenizer
-import torch.multiprocessing as mp
 
 from qdms.inference.config import Config
-from qdms.inference.sampling_params import SamplingParams
-from qdms.inference.engine.sequence import Sequence
-from qdms.inference.engine.scheduler import Scheduler
 from qdms.inference.engine.model_runner import ModelRunner
+from qdms.inference.engine.scheduler import Scheduler
+from qdms.inference.engine.sequence import Sequence
+from qdms.inference.sampling_params import SamplingParams
 
 
 class LLMEngine:
@@ -30,6 +32,7 @@ class LLMEngine:
             self.events.append(event)
         self.model_runner = ModelRunner(config, 0, self.events)
         self.tokenizer = AutoTokenizer.from_pretrained(config.model, use_fast=True)
+        assert self.tokenizer is not None
         config.eos = self.tokenizer.eos_token_id
         self.scheduler = Scheduler(config)
         atexit.register(self.exit)
@@ -42,7 +45,7 @@ class LLMEngine:
 
     def add_request(self, prompt: str | list[int], sampling_params: SamplingParams):
         if isinstance(prompt, str):
-            prompt = self.tokenizer.encode(prompt)
+            prompt = self.tokenizer.encode(prompt)  # type: ignore
         seq = Sequence(prompt, sampling_params)
         self.scheduler.add(seq)
 
@@ -62,7 +65,7 @@ class LLMEngine:
         prompts: list[str] | list[list[int]],
         sampling_params: SamplingParams | list[SamplingParams],
         use_tqdm: bool = True,
-    ) -> list[str]:
+    ) -> list[dict[str, Any]]:
         pbar = tqdm(total=len(prompts), desc="Generating", dynamic_ncols=True, disable=not use_tqdm)
         if not isinstance(sampling_params, list):
             sampling_params = [sampling_params] * len(prompts)
@@ -86,5 +89,5 @@ class LLMEngine:
                 pbar.update(1)
         pbar.close()
         outputs = [outputs[seq_id] for seq_id in sorted(outputs.keys())]
-        outputs = [{"text": self.tokenizer.decode(token_ids), "token_ids": token_ids} for token_ids in outputs]
+        outputs = [{"text": self.tokenizer.decode(token_ids), "token_ids": token_ids} for token_ids in outputs]  # type: ignore
         return outputs

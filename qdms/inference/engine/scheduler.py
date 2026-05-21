@@ -1,8 +1,8 @@
 from collections import deque
 
 from qdms.inference.config import Config
-from qdms.inference.engine.sequence import Sequence, SequenceStatus
 from qdms.inference.engine.block_manager import BlockManager
+from qdms.inference.engine.sequence import Sequence, SequenceStatus
 
 
 class Scheduler:
@@ -79,7 +79,7 @@ class Scheduler:
         self.waiting.appendleft(seq)
 
     def postprocess(self, seqs: list[Sequence], token_ids: list[int], is_prefill: bool):
-        for seq, token_id in zip(seqs, token_ids):
+        for seq, token_id in zip(seqs, token_ids, strict=True):
             self.block_manager.hash_blocks(seq)
             seq.num_cached_tokens += seq.num_scheduled_tokens
             seq.num_scheduled_tokens = 0

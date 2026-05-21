@@ -1,25 +1,21 @@
 """DMS training engine: model loading, DMS adapter injection, distillation, noise, trainer state."""
 
 import hashlib
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
 import torch.distributed as dist
-from torch.nn.attention.flex_attention import flex_attention
+from torch.utils import checkpoint as torch_checkpoint
 from transformers import (
     AutoTokenizer,
     PreTrainedModel,
-    PreTrainedTokenizer,
+    PreTrainedTokenizerBase,
     Trainer,
     TrainerCallback,
-    TrainingArguments,
 )
 from transformers.models.qwen3.modeling_qwen3 import (
-    Qwen3Attention,
     Qwen3Config,
     Qwen3DecoderLayer,
     Qwen3ForCausalLM,
@@ -27,13 +23,13 @@ from transformers.models.qwen3.modeling_qwen3 import (
 )
 
 from qdms.core import (
-    DMSTrainingStateAux,
     DMSBaseModelOutputWithPastAndCR,
-    DMSCausalLMOutputWithPastAndCR,
     DMSCache,
+    DMSCausalLMOutputWithPastAndCR,
+    DMSTrainingStateAux,
 )
-from qdms.core.logging import get_logger
 from qdms.core.gating import get_gating_with_noise
+from qdms.core.logging import get_logger
 
 logger = get_logger("Engine")
 
@@ -88,7 +84,7 @@ def _add_dms_adapter_to_layer(
     dms_cfg: Any,
 ) -> None:
     """Add DMS eviction adapter parameters to a Qwen3DecoderLayer."""
-    num_kv_heads = config.num_key_value_heads
+    num_kv_heads: int = config.num_key_value_heads  # type: ignore
 
     if dms_cfg.separate_alpha:
         norm_cls = Qwen3RMSNorm
@@ -100,8 +96,8 @@ def _add_dms_adapter_to_layer(
         if layer.dms_proj_alpha.bias is not None:
             torch.nn.init.zeros_(layer.dms_proj_alpha.bias)
     else:
-        layer.dms_proj_alpha_norm = None
-        layer.dms_proj_alpha = None
+        layer.dms_proj_alpha_norm = None  # type: ignore
+        layer.dms_proj_alpha = None  # type: ignore
 
     layer.dms_alpha_scale = dms_cfg.alpha_scale
     layer.dms_initial_alpha_offset = dms_cfg.initial_alpha_offset
@@ -109,7 +105,7 @@ def _add_dms_adapter_to_layer(
     layer.dms_disable_eviction = dms_cfg.disable_eviction
     layer.dms_tau = dms_cfg.tau
     layer.dms_alpha_per = dms_cfg.alpha_per
-    layer.layer_idx = layer_idx
+    layer.layer_idx = layer_idx  # type: ignore
 
     layer.self_attn.dms_proj_alpha = layer.dms_proj_alpha
     layer.self_attn.dms_proj_alpha_norm = layer.dms_proj_alpha_norm
@@ -127,8 +123,6 @@ def _add_dms_adapter_to_layer(
 
 def _make_causal_lm_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
     """Wrap a CausalLM model's forward to support DMS eviction decisions."""
-
-    original_model_forward = orig_forward
 
     def new_model_forward(
         self,
@@ -188,14 +182,14 @@ def _make_causal_lm_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
         if dms_state is not None and dms_state.target_frac_to_close is not None:
             assert self.training, "dms_state.target_frac_to_close only supported in training mode"
             assert dms_frac_closed is not None, "dms_frac_closed is None during training"
-            dms_loss = torch.clamp(dms_state.target_frac_to_close - dms_frac_closed, min=0.0).mean()
+            dms_loss = torch.clamp(dms_state.target_frac_to_close - dms_frac_closed, min=0.0).mean()  # type: ignore
             dms_frac_open = 1 - dms_frac_closed.detach().mean()
             dms_cr = (1 / torch.clamp(dms_frac_open, min=1e-6)).item()
         else:
             dms_loss = None
 
         if past_key_values is not None and past_key_values.current_mode == Mode.INFERENCE:
-            dms_cr = past_key_values.get_cr()
+            dms_cr = past_key_values.get_cr()  # type: ignore
 
         return DMSCausalLMOutputWithPastAndCR(
             loss=loss,
@@ -226,7 +220,6 @@ def _make_model_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
         dms_state: DMSTrainingStateAux | None = None,
         **kwargs,
     ):
-        from qdms.core import Mode
 
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
@@ -277,7 +270,7 @@ def _make_model_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
                 else:
                     all_dms_frac_closed = all_dms_frac_closed + frac_closed
 
-        dms_frac_closed = (all_dms_frac_closed / num_layers) if num_layers > 0 else None
+        dms_frac_closed = (all_dms_frac_closed / num_layers) if num_layers > 0 else None  # type: ignore
 
         hidden_states = self.norm(hidden_states)
 
@@ -355,8 +348,9 @@ def _make_attention_forward_dms_aware(orig_forward, config, dms_cfg, layer_idx: 
         dms_state: DMSTrainingStateAux | None = None,
         **kwargs,
     ):
-        from qdms.core.attention import dms_attention_train_mode
         from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
+
+        from qdms.core.attention import dms_attention_train_mode
 
         head_dim = self.head_dim
         batch, seq_len, _ = post_attn_norm_hidden_states.size()
@@ -470,10 +464,10 @@ def inject_dms_into_model(
     config = model.config
 
     for layer_idx, layer in enumerate(model.model.layers):
-        _add_dms_adapter_to_layer(layer, config, layer_idx, dms_cfg)
+        _add_dms_adapter_to_layer(layer, config, layer_idx, dms_cfg)  # type: ignore
 
-        orig_attn_forward = layer.self_attn.forward
-        layer.self_attn.forward = _make_attention_forward_dms_aware(
+        orig_attn_forward = layer.self_attn.forward  # type: ignore
+        layer.self_attn.forward = _make_attention_forward_dms_aware(  # type: ignore
             orig_attn_forward, config, dms_cfg, layer_idx
         ).__get__(layer.self_attn, type(layer.self_attn))
 
@@ -561,10 +555,10 @@ def get_teacher_model(
     return model
 
 
-def get_tokenizer(model_args: ModelArguments) -> PreTrainedTokenizer:
+def get_tokenizer(model_args: ModelArguments) -> PreTrainedTokenizerBase:
     """Load a tokenizer for the specified model."""
     logger.info(f"Loading tokenizer from {model_args.model_name_or_path}")
-    return AutoTokenizer.from_pretrained(model_args.model_name_or_path)
+    return cast(PreTrainedTokenizerBase, AutoTokenizer.from_pretrained(model_args.model_name_or_path))
 
 
 def get_gumbel_dist(dtype, device):
@@ -660,54 +654,6 @@ class DMSGradAccCallback(TrainerCallback):
         self.trainer_state.increment_grad_acc_step()
 
 
-class TrainingLogCallback(TrainerCallback):
-    """Write raw JSON stats and a human-readable statline on every log step."""
-
-    _HUMAN_LABELS: dict[str, str] = {
-        "loss": "loss",
-        "grad_norm": "gnorm",
-        "learning_rate": "lr",
-        "gl_distil_loss": "distil",
-        "gl_dms_loss": "dms",
-        "gl_dms_target_frac": "t_ev",
-        "gl_dms_closed_frac": "ev",
-        "gl_dms_target_cr": "tcr",
-        "gl_dms_cr": "acr",
-        "gl_input_tokens": "len",
-        "epoch": "epoch",
-    }
-
-    def __init__(self, output_dir: str, config_dict: dict[str, Any]):
-        self.output_dir = Path(output_dir)
-        self.config_dict = config_dict
-        self._config_written = False
-
-    def on_train_begin(self, trainer, *args, **kwargs):
-        if dist.is_initialized() and dist.get_rank() != 0:
-            return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self.output_dir / "training_log.json"
-        with open(log_path, "w") as f:
-            f.write(json.dumps({"type": "config", **self.config_dict}) + "\n")
-        self._config_written = True
-
-    def on_log(self, trainer, logs: dict[str, Any], *args, **kwargs):
-        if dist.is_initialized() and dist.get_rank() != 0:
-            return
-        step = trainer.state.global_step
-        log_path = self.output_dir / "training_log.json"
-        with open(log_path, "a") as f:
-            f.write(json.dumps({"step": step, **logs}) + "\n")
-        parts = []
-        for key, label in self._HUMAN_LABELS.items():
-            val = logs.get(key)
-            if val is None:
-                continue
-            if isinstance(val, (int, float)):
-                parts.append(f"{label}={val:g}")
-        print(f"[step {step}] {' | '.join(parts)}")
-
-
 class ModifiedTrainer(Trainer):
     """Modified HuggingFace Trainer that gathers DMS logs across distributed processes."""
 
@@ -726,7 +672,7 @@ class ModifiedTrainer(Trainer):
             dist.all_reduce(values, op=dist.ReduceOp.AVG)
             values = values.tolist()
 
-        for key, value in zip(names, values):
+        for key, value in zip(names, values, strict=True):
             logs["gl_" + key] = value
 
         super().log(logs=logs, start_time=start_time)
@@ -809,7 +755,7 @@ def distillation_forward(
     attention_mask: torch.Tensor,
     dms_schedule_fn: Callable[[int], tuple[float, float]],
     process_index: int,
-    tokenizer: PreTrainedTokenizer,
+    tokenizer: PreTrainedTokenizerBase,
     student_is_teacher: bool,
     current_step: int,
     grad_acc_step: int,
@@ -849,11 +795,11 @@ def distillation_forward(
     dms_target_frac, dms_target_cr = dms_schedule_fn(current_step)
 
     batch_size = input_ids.shape[0]
-    num_layers = student_model.config.num_hidden_layers
-    num_kv_heads = student_model.config.num_key_value_heads
+    num_layers: int = student_model.config.num_hidden_layers
+    num_kv_heads: int = student_model.config.num_key_value_heads  # type: ignore
     seq_len = input_ids.shape[1]
 
-    kv_cache_shape = (num_layers, batch_size, num_kv_heads, seq_len)
+    kv_cache_shape: tuple[int, int, int, int] = (num_layers, batch_size, num_kv_heads, seq_len)
 
     dms_state_student = DMSTrainingStateAux(
         target_frac_to_close=dms_target_frac,
@@ -907,7 +853,7 @@ def distillation_forward(
 
     student_logits = student_output.logits
 
-    distil_loss = torch.utils.checkpoint.checkpoint(
+    distil_loss = torch_checkpoint.checkpoint(
         distillation_loss,
         student_logits,
         teacher_logits,
@@ -964,7 +910,7 @@ class CombinedModel(torch.nn.Module):
         trainer_state: DMSTrainerState,
         dms_schedule_fn: Callable[[int], tuple[float, float]],
         student_is_teacher: bool,
-        tokenizer: PreTrainedTokenizer,
+tokenizer: PreTrainedTokenizerBase,
         process_vocab_using_chunk: int,
         forward_fn_kwargs_student: dict[str, Any] | None = None,
         forward_fn_kwargs_teacher: dict[str, Any] | None = None,
@@ -978,7 +924,7 @@ class CombinedModel(torch.nn.Module):
             self.teacher_model = None
         else:
             self.teacher_model = teacher_model
-            for param in self.teacher_model.parameters():
+            for param in self.teacher_model.parameters():  # type: ignore
                 param.requires_grad = False
         self.trainer_state = trainer_state
         self.dms_schedule_fn = dms_schedule_fn

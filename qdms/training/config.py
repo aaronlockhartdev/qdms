@@ -134,7 +134,7 @@ class TrainingConfig:
     def to_hf_training_arguments(self) -> dict[str, Any]:
         """Convert hf_trainer section to dict suitable for HFTrainingArguments."""
         cfg = self.hf_trainer
-        result = {
+        result: dict[str, Any] = {
             "output_dir": cfg.output_dir,
             "max_steps": cfg.max_steps,
             "per_device_train_batch_size": cfg.per_device_train_batch_size,

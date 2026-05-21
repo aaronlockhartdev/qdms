@@ -1,8 +1,12 @@
 """DMS-aware output types extending transformers BaseModelOutput and CausalLMOutput."""
 
 from dataclasses import dataclass
+
 import torch
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
+from transformers.modeling_outputs import (
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+)
 
 
 @dataclass

@@ -126,7 +126,7 @@ class DMSPagedCacheLayer(CacheLayerMixin):
                         t,
                         torch.zeros(
                             (
-                                _float_ceil(t.size(0) * self.growth_factor) - t.size(0),
+                                int(_float_ceil(t.size(0) * self.growth_factor) - t.size(0)),
                                 *t.size()[1:],
                             ),
                             dtype=t.dtype,
@@ -404,7 +404,7 @@ def _aux_paged_update_single(
     next_pos_in_block = cache_seq_lengths % block_size
 
     if recent_info is not None:
-        cand_pos = recent_info_position % recent_info.size(1)
+        cand_pos = recent_info_position % recent_info.size(1)  # type: ignore
         cand_info = recent_info[page_batch_index, cand_pos]
         to_evict = cand_info[:, 1] == 1
         to_evict_kv = to_evict.to(key_blocks.dtype)
@@ -437,7 +437,7 @@ def _aux_paged_update_single(
         )
 
         final_pos = evict_pos * to_evict_int + (1 - to_evict_int) * cache_seq_lengths
-        prev_pos = (recent_info_position + recent_info.size(1) - 1) % recent_info.size(1)
+        prev_pos = (recent_info_position + recent_info.size(1) - 1) % recent_info.size(1)  # type: ignore
         recent_info[page_batch_index, prev_pos, 1] = (
             eviction_info[:, 0] * (cache_seq_lengths > 0).to(torch.int32)
         ).to(torch.int32)
@@ -483,7 +483,7 @@ def _aux_paged_update_many(
     chunk_indexer = torch.arange(chunk_len, dtype=torch.int32, device=device)
 
     if recent_info is not None:
-        update_evict_pos = (recent_info_position - 1) % recent_info.size(1)
+        update_evict_pos = (recent_info_position - 1) % recent_info.size(1)  # type: ignore
         update_evict_mask = (cache_seq_lengths > 0).to(torch.int32)
         recent_info[page_batch_index, update_evict_pos, 1] = (
             eviction_info_chunk[:, 0] * update_evict_mask
@@ -491,7 +491,7 @@ def _aux_paged_update_many(
         ).to(torch.int32)
 
         evic_pos_in_recent = (
-            recent_info_position[:, None]
+            recent_info_position[:, None]  # type: ignore
             + torch.minimum(chunk_indexer[None, :], true_update_size[:, None] - 1)
         ) % recent_info.size(1)
         evic_pos_in_seq = recent_info[page_batch_index[:, None], evic_pos_in_recent, 0]
@@ -549,7 +549,7 @@ def _aux_paged_update_many(
         )
 
         recent_idx = torch.minimum(chunk_indexer[None, :], torch.clamp(true_update_size[:, None] - 1, min=0))
-        recent_info_idx = (recent_info_position[:, None] + recent_idx) % recent_info.size(1)
+        recent_info_idx = (recent_info_position[:, None] + recent_idx) % recent_info.size(1)  # type: ignore
         non_empty = (true_update_size[:, None] > 0).to(torch.int32)
         recent_info[page_batch_index[:, None], recent_info_idx, 0] = (
             new_write_pos * non_empty
@@ -875,7 +875,7 @@ class DMSCache(Cache):
     ):
         import functools
         super().__init__(
-            layer_class_to_replicate=functools.partial(
+            layer_class_to_replicate=functools.partial(  # type: ignore
                 DMSCombinedCacheLayer,
                 dms_window_size=dms_window_size,
                 max_context_length=max_context_length,
@@ -901,7 +901,7 @@ class DMSCache(Cache):
 
     def _match_all_layers_mode(self):
         for layer in self.layers:
-            self._match_single_layer_mode(layer)
+            self._match_single_layer_mode(layer)  # type: ignore
 
     def prefill_mode(self):
         self.current_mode = Mode.PREFILL
@@ -932,23 +932,24 @@ class DMSCache(Cache):
 
     def __getitem__(self, layer_idx: int):
         while layer_idx >= len(self.layers):
-            self.layers.append(self.layer_class_to_replicate())
-            self._match_single_layer_mode(self.layers[-1])
+            self.layers.append(self.layer_class_to_replicate())  # type: ignore
+            self._match_single_layer_mode(self.layers[-1])  # type: ignore
         return self.layers[layer_idx]
 
     def __setitem__(self, layer_idx: int, value: DMSCombinedCacheLayer):
         while layer_idx >= len(self.layers):
-            self.layers.append(self.layer_class_to_replicate())
+            self.layers.append(self.layer_class_to_replicate())  # type: ignore
         self.layers[layer_idx] = value
-        self._match_single_layer_mode(self.layers[layer_idx])
+        self._match_single_layer_mode(self.layers[layer_idx])  # type: ignore
 
     def get_cr(self, get_per_layer_cr: bool = False) -> float | tuple[float, list[float]]:
         per_elem = []
         for layer in self.layers:
-            cum_seq_len = layer.get_seq_length()
-            if layer.paged_cache.cache_seq_lengths is None:
+            typed_layer: DMSCombinedCacheLayer = layer  # type: ignore
+            cum_seq_len = typed_layer.get_seq_length()
+            if typed_layer.paged_cache.cache_seq_lengths is None:
                 return 1.0
-            sizes = layer.paged_cache.cache_seq_lengths.cpu()
+            sizes = typed_layer.paged_cache.cache_seq_lengths.cpu()
             frac = sizes / max(cum_seq_len, 1)
             per_elem.append(frac)
 

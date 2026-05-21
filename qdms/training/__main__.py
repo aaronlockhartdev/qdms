@@ -10,8 +10,7 @@ import argparse
 from pathlib import Path
 
 from qdms.training.config import TrainingConfig
-from qdms.training.train import train, resolve_checkpoint
-from qdms.training.config import HFTrainerConfig
+from qdms.training.train import resolve_checkpoint, train
 
 
 def main():

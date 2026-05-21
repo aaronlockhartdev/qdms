@@ -1,6 +1,7 @@
 from collections import deque
-import xxhash
+
 import numpy as np
+import xxhash
 
 from qdms.inference.engine.sequence import Sequence
 

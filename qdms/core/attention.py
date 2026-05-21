@@ -33,8 +33,10 @@ def dms_attention_train_mode(
     attention_mask: torch.Tensor | None,
     attn_scaling: float,
     window_size: int,
-    train_attn_kwargs: dict[str, Any] = {},
+    train_attn_kwargs: dict[str, Any] | None = None,
 ):
+    if train_attn_kwargs is None:
+        train_attn_kwargs = {}
     """Perform DMS attention in training mode using FlexAttention with soft gating.
 
     Eviction decisions are applied as an additive log-sigmoid mask on attention
@@ -102,10 +104,10 @@ def dms_attention_eval_mode(
     attention_mask: torch.Tensor | None,
     dms_cache: Any,
     attn_scaling: float,
-    flash_attn_fn: Callable = flash_attn_with_kvcache,
+    flash_attn_fn: Callable[..., Any] | None = None,
 ):
     """Perform DMS attention in evaluation/inference mode using flash attention + paged cache."""
-    from qdms.cache import DMSCombinedCacheLayer
+    from qdms.core.cache import DMSCombinedCacheLayer
 
     assert decisions.dtype in (torch.int32, torch.long)
     batch, head_k, new_seq_len, head_dim_k = new_k.size()

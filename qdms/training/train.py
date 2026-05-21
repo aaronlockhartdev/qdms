@@ -11,21 +11,20 @@ Resuming from checkpoint:
 """
 
 from pathlib import Path
-from typing import Any
 
 import torch
 from transformers import TrainingArguments
 
 from qdms.core.logging import get_logger
-from qdms.training.config import TrainingConfig, ModelConfig, DMSConfig
+from qdms.training.config import TrainingConfig
 from qdms.training.data import ConfiguredTokenizer, DataBlend, parse_blend_string
 from qdms.training.engine import (
     CombinedModel,
+    DistillationModelArguments,
     DMSDMSConfig,
     DMSTrainerState,
-    DMSGradAccCallback,
+    ModelArguments,
     ModifiedTrainer,
-    TrainingLogCallback,
     dms_schedule,
     get_student_model,
     get_teacher_model,
@@ -51,16 +50,10 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
     if dms_cfg.compile_limit is not None:
         setup_compile_limit(dms_cfg.compile_limit)
 
-    model_args = ModelConfig(name=model_cfg.name, dtype=model_cfg.dtype)
-    teacher_args = ModelConfig(name=model_cfg.name, dtype=model_cfg.dtype)
+    model_args = ModelArguments(model_name_or_path=model_cfg.name, dtype=model_cfg.dtype)
+    teacher_args = ModelArguments(model_name_or_path=model_cfg.name, dtype=model_cfg.dtype)
 
-    from dataclasses import dataclass
-    @dataclass
-    class DistArgs:
-        student: ModelConfig
-        teacher: ModelConfig
-
-    dist_args = DistArgs(student=model_args, teacher=teacher_args)
+    dist_args = DistillationModelArguments(student=model_args, teacher=teacher_args)
 
     dms_engine_cfg = DMSDMSConfig(
         separate_alpha=dms_cfg.separate_alpha,
@@ -134,9 +127,6 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
 
     training_args = TrainingArguments(**hf_args_dict)
 
-    compute_dtype = torch.bfloat16 if trainer_cfg.bf16 else torch.float32
-    pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
-
     def data_collator(batch):
         input_ids = [x["input_ids"] for x in batch]
         attention_masks = [x["attention_mask"] for x in batch]
@@ -162,15 +152,6 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
         train_dataset=data_blend,
         data_collator=data_collator,
         compute_loss_func=None,
-    )
-
-    from dataclasses import asdict
-
-    trainer.add_callback(
-        TrainingLogCallback(
-            output_dir=cfg.hf_trainer.output_dir,
-            config_dict=asdict(cfg),
-        )
     )
 
     trainer_state.set_trainer(trainer)

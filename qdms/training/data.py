@@ -12,7 +12,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from datasets import Dataset, load_dataset, load_from_disk
@@ -45,7 +45,7 @@ def _load_or_create_cached_dataset(
 ) -> Dataset:
     if caching_enabled and cache_path.exists():
         logger.info(f"Loading {description} from cache: {cache_path}")
-        return load_from_disk(str(cache_path))
+        return cast(Dataset, load_from_disk(str(cache_path)))
 
     logger.info(f"Processing {description}")
     dataset = create_fn()
@@ -72,15 +72,15 @@ class ConfiguredTokenizer:
     encode_kwargs: dict[str, Any] = field(default_factory=dict)
 
     def apply_chat_template(self, conversation: list[dict[str, str]]) -> str:
-        return self.tokenizer.apply_chat_template(
+        return cast(str, self.tokenizer.apply_chat_template(
             conversation, tokenize=False, **self.apply_chat_template_kwargs
-        )
+        ))
 
     def encode(self, prompt: str) -> list[int]:
         return self.tokenizer.encode(prompt, **self.encode_kwargs)
 
     def decode(self, token_ids: list[int]) -> str:
-        return self.tokenizer.decode(token_ids)
+        return cast(str, self.tokenizer.decode(token_ids))
 
     def get_hash(self) -> str:
         config = {
@@ -120,8 +120,8 @@ class DatasetInfo:
         identifier_parts = {
             "args": self.args,
             "kwargs": self.kwargs,
-            "filter_fn": self.filter_fn.__name__,
-            "extract_fn": self.extract_fn.__name__,
+            "filter_fn": self.filter_fn.__name__,  # type: ignore
+            "extract_fn": self.extract_fn.__name__,  # type: ignore
         }
         return json.dumps(identifier_parts, sort_keys=True)
 
@@ -329,9 +329,9 @@ class DataBlend:
         self.sample_mapping: list[int] = []
         for i, nw in enumerate(self.normalized_weights):
             nw = nw.item()
-            self.sample_mapping.append(np.full(int(nw * train_samples), i))
+            self.sample_mapping.append(np.full(int(nw * train_samples), i))  # type: ignore
 
-        self.sample_mapping = np.concatenate(self.sample_mapping, axis=0)
+        self.sample_mapping = np.concatenate(self.sample_mapping, axis=0)  # type: ignore
         rng = np.random.default_rng(seed=seed)
         rng.shuffle(self.sample_mapping)
 
@@ -368,7 +368,7 @@ def _openr1_math_220k_filter_fn(ds_elem: Any) -> bool:
 def _openr1_math_220k_extract_fn(ds_elem: Any) -> dict[str, Any]:
     problem = ds_elem["problem"]
     solution = None
-    for gen, correctness in zip(ds_elem["generations"], ds_elem["correctness_math_verify"]):
+    for gen, correctness in zip(ds_elem["generations"], ds_elem["correctness_math_verify"], strict=True):
         if correctness:
             solution = gen
             break

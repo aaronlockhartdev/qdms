@@ -31,7 +31,8 @@ if _TRITON_AVAILABLE:
     ):
         idx = tl.program_id(0)
         slot = tl.load(slot_mapping_ptr + idx)
-        if slot == -1: return
+        if slot == -1:
+            return
         key_offsets = idx * key_stride + tl.arange(0, D)
         value_offsets = idx * value_stride + tl.arange(0, D)
         key = tl.load(key_ptr + key_offsets)
@@ -47,7 +48,7 @@ if _TRITON_AVAILABLE:
         assert key.stride(1) == head_dim and value.stride(1) == head_dim
         assert k_cache.stride(1) == D and v_cache.stride(1) == D
         assert slot_mapping.numel() == N
-        store_kvcache_kernel[(N,)](key, key.stride(0), value, value.stride(0), k_cache, v_cache, slot_mapping, D)
+        store_kvcache_kernel[(N,)](key, key.stride(0), value, value.stride(0), k_cache, v_cache, slot_mapping, D)  # type: ignore
 
 else:
     store_kvcache = None

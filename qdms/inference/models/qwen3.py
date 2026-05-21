@@ -1,14 +1,18 @@
 import torch
-from torch import nn
 import torch.distributed as dist
+from torch import nn
 from transformers import Qwen3Config
 
 from qdms.inference.layers.activation import SiluAndMul
 from qdms.inference.layers.attention import Attention
+from qdms.inference.layers.embed_head import ParallelLMHead, VocabParallelEmbedding
 from qdms.inference.layers.layernorm import RMSNorm
-from qdms.inference.layers.linear import QKVParallelLinear, MergedColumnParallelLinear, RowParallelLinear
+from qdms.inference.layers.linear import (
+    MergedColumnParallelLinear,
+    QKVParallelLinear,
+    RowParallelLinear,
+)
 from qdms.inference.layers.rotary_embedding import get_rope
-from qdms.inference.layers.embed_head import VocabParallelEmbedding, ParallelLMHead
 
 
 class Qwen3Attention(nn.Module):
@@ -127,7 +131,7 @@ class Qwen3DecoderLayer(nn.Module):
         self.self_attn = Qwen3Attention(
             hidden_size=config.hidden_size,
             num_heads=config.num_attention_heads,
-            num_kv_heads=config.num_key_value_heads,
+            num_kv_heads=config.num_key_value_heads,  # type: ignore
             max_position=config.max_position_embeddings,
             rms_norm_eps=config.rms_norm_eps,
             qkv_bias=getattr(config, 'attention_bias', True),
