@@ -31,6 +31,7 @@ Config file format mirrors NVIDIA's DMS training config:
       ...
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,10 +43,6 @@ import yaml
 class ModelConfig:
     name: str = "Qwen/Qwen3-0.6B"
     dtype: str = "bfloat16"
-
-    @property
-    def model_name_or_path(self) -> str:
-        return self.name
 
 
 @dataclass
@@ -151,33 +148,8 @@ class TrainingConfig:
         """Convert hf_trainer section to dict suitable for HFTrainingArguments."""
         cfg = self.hf_trainer
         result: dict[str, Any] = {
-            "output_dir": cfg.output_dir,
-            "max_steps": cfg.max_steps,
-            "per_device_train_batch_size": cfg.per_device_train_batch_size,
-            "gradient_accumulation_steps": cfg.gradient_accumulation_steps,
-            "learning_rate": cfg.learning_rate,
-            "weight_decay": cfg.weight_decay,
-            "warmup_steps": cfg.warmup_steps,
-            "lr_scheduler_type": cfg.lr_scheduler_type,
-            "save_strategy": cfg.save_strategy,
-            "save_steps": cfg.save_steps,
-            "save_total_limit": cfg.save_total_limit,
-            "logging_strategy": cfg.logging_strategy,
-            "logging_steps": cfg.logging_steps,
-            "gradient_checkpointing": cfg.gradient_checkpointing,
-            "tf32": cfg.tf32,
-            "bf16": cfg.bf16,
-            "adam_beta1": cfg.adam_beta1,
-            "adam_beta2": cfg.adam_beta2,
-            "max_grad_norm": cfg.max_grad_norm,
-            "seed": cfg.seed,
-            "resume_from_checkpoint": cfg.resume_from_checkpoint,
-            "report_to": cfg.report_to,
+            k: v
+            for k, v in dataclasses.asdict(cfg).items()
+            if v is not None and v != "" and k not in ("save_safetensors",)
         }
-        if cfg.run_name:
-            result["run_name"] = cfg.run_name
-        if cfg.fsdp:
-            result["fsdp"] = cfg.fsdp
-        if cfg.fsdp_config:
-            result["fsdp_config"] = cfg.fsdp_config
         return result

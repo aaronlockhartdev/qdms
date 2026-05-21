@@ -77,11 +77,9 @@ def test_student_model_quantization_bitsandbytes(mock_from_pretrained):
     dms_cfg.paged_attention_block_size = 64
     dms_cfg.preallocate_for_tokens = 128
 
-    from qdms.training.engine import DistillationModelArguments, ModelArguments
+    from qdms.training.engine import ModelArguments
 
-    model_args = DistillationModelArguments(
-        student=ModelArguments(model_name_or_path="fake/model", dtype="bfloat16")
-    )
+    model_args = ModelArguments(model_name_or_path="fake/model", dtype="bfloat16")
 
     _ = get_student_model(model_args, dms_cfg, quant_cfg)
 

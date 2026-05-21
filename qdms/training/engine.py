@@ -47,7 +47,6 @@ class ModelArguments:
 @dataclass
 class DistillationModelArguments:
     student: ModelArguments = field(default_factory=ModelArguments)
-    teacher: ModelArguments = field(default_factory=ModelArguments)
 
 
 def _is_trainable_param(name: str) -> bool:
@@ -432,22 +431,9 @@ def _make_attention_forward_dms_aware(orig_forward, config, dms_cfg, layer_idx: 
     return new_forward
 
 
-@dataclass
-class DMSDMSConfig:
-    separate_alpha: bool = True
-    alpha_scale: float = 100.0
-    initial_alpha_offset: float = 5.0
-    window_size: int = 512
-    disable_eviction: bool = False
-    tau: float = 0.1
-    alpha_per: str = "head"
-    paged_attention_block_size: int = 256
-    preallocate_for_tokens: int = 4096
-
-
 def inject_dms_into_model(
     model: Qwen3ForCausalLM,
-    dms_cfg: DMSDMSConfig,
+    dms_cfg: Any,
 ) -> Qwen3ForCausalLM:
     """Inject DMS eviction adapter parameters into a Qwen3ForCausalLM model.
 
@@ -504,14 +490,14 @@ def setup_compile_limit(compile_limit: int = 72):
 
 
 def get_student_model(
-    model_args: DistillationModelArguments,
-    dms_cfg: DMSDMSConfig,
+    model_args: Any,
+    dms_cfg: Any,
     quant_cfg: Any,
 ) -> Qwen3ForCausalLM:
     """Load and configure a student model for DMS distillation training."""
-    dtype = _dtype_from_string(model_args.student.dtype)
+    dtype = _dtype_from_string(model_args.dtype)
     logger.info(
-        f"Loading student model from {model_args.student.model_name_or_path} "
+        f"Loading student model from {model_args.name} "
         f"with dtype {dtype}"
     )
 
@@ -538,7 +524,7 @@ def get_student_model(
         extra_load_kwargs["device_map"] = "cpu"
 
     model: Qwen3ForCausalLM = Qwen3ForCausalLM.from_pretrained(
-        model_args.student.model_name_or_path,
+        model_args.name,
         torch_dtype=dtype,
         **extra_load_kwargs,
     )
@@ -561,10 +547,10 @@ def get_student_model(
     return model
 
 
-def get_tokenizer(model_args: ModelArguments) -> PreTrainedTokenizerBase:
+def get_tokenizer(model_name_or_path: str) -> PreTrainedTokenizerBase:
     """Load a tokenizer for the specified model."""
-    logger.info(f"Loading tokenizer from {model_args.model_name_or_path}")
-    return cast(PreTrainedTokenizerBase, AutoTokenizer.from_pretrained(model_args.model_name_or_path))
+    logger.info(f"Loading tokenizer from {model_name_or_path}")
+    return cast(PreTrainedTokenizerBase, AutoTokenizer.from_pretrained(model_name_or_path))
 
 
 def get_gumbel_dist(dtype, device):
@@ -776,7 +762,7 @@ class ModifiedTrainer(Trainer):
         state_dict = model.state_dict()
         adapter_state_dict = {}
         for key, value in state_dict.items():
-            if "dms_proj_alpha" in key:
+            if _is_trainable_param(key):
                 adapter_state_dict[key] = value
 
         save_path = os.path.join(output_dir, "adapter_model.bin")
@@ -873,51 +859,20 @@ def calc_lm_loss(
     return -source_logp.sum() / (~neg_loss_mask).sum().clamp_min(1)
 
 
-def distillation_forward(
-    student_model: Qwen3ForCausalLM,
+def _prepare_dms_states(
+    model: Qwen3ForCausalLM,
     input_ids: torch.Tensor,
-    attention_mask: torch.Tensor,
     dms_schedule_fn: Callable[[int], tuple[float, float]],
     process_index: int,
-    tokenizer: PreTrainedTokenizerBase,
     current_step: int,
     grad_acc_step: int,
-    process_vocab_using_chunk: int,
-    forward_fn_kwargs_student: dict[str, Any],
-    forward_fn_kwargs_teacher: dict[str, Any],
-    **kwargs: Any,
-):
-    """Run the distillation forward pass with the student as its own teacher.
-
-    The teacher run uses eviction disabled (dms_state with dms_teacher_mode=True)
-    to produce reference logits. The student run uses Gumbel-noise-perturbed eviction
-    decisions. Only the student model receives gradients.
-
-    Args:
-        student_model: Student model with DMS adapter.
-        input_ids: Input token IDs.
-        attention_mask: Boolean attention mask (True = not masked).
-        dms_schedule_fn: Callable(step) -> (target_frac_to_close, cr).
-        process_index: Process index in distributed training (for noise seeding).
-        tokenizer: Tokenizer for detecting EOS tokens.
-        current_step: Current global training step.
-        grad_acc_step: Current gradient accumulation step within this step.
-        process_vocab_using_chunk: Chunk size for vocabulary in distillation loss.
-        forward_fn_kwargs_student: Additional kwargs for student forward.
-        forward_fn_kwargs_teacher: Additional kwargs for teacher forward.
-        **kwargs: Additional kwargs passed to both models.
-
-    Returns:
-        Dict with loss, dms_loss, distil_loss, and training metrics.
-    """
-    eos_mask = input_ids != tokenizer.eos_token_id
-    distill_loss_mask = torch.logical_and(attention_mask, eos_mask)
-
+) -> tuple[DMSTrainingStateAux, DMSTrainingStateAux, float, float]:
+    """Create teacher and student DMS states, plus schedule targets."""
     dms_target_frac, dms_target_cr = dms_schedule_fn(current_step)
 
     batch_size = input_ids.shape[0]
-    num_layers: int = student_model.config.num_hidden_layers
-    num_kv_heads: int = student_model.config.num_key_value_heads  # type: ignore
+    num_layers: int = model.config.num_hidden_layers
+    num_kv_heads: int = model.config.num_key_value_heads  # type: ignore
     seq_len = input_ids.shape[1]
 
     kv_cache_shape: tuple[int, int, int, int] = (num_layers, batch_size, num_kv_heads, seq_len)
@@ -936,29 +891,97 @@ def distillation_forward(
     dist_obj = get_gumbel_dist(dtype=torch.bfloat16, device=input_ids.device)
     dms_state_student.noise = get_dms_noise(dist_obj, input_ids.device, dms_state_student)
 
-    with torch.no_grad():
-        dms_state_teacher = DMSTrainingStateAux(
-            target_frac_to_close=None,
-            current_step=current_step,
-            grad_acc_step=grad_acc_step,
-            process_index=process_index,
-            noise=None,
-            right_padding_size=0,
-            kv_cache_shape=kv_cache_shape,
-            dms_teacher_mode=True,
-        )
+    dms_state_teacher = DMSTrainingStateAux(
+        target_frac_to_close=None,
+        current_step=current_step,
+        grad_acc_step=grad_acc_step,
+        process_index=process_index,
+        noise=None,
+        right_padding_size=0,
+        kv_cache_shape=kv_cache_shape,
+        dms_teacher_mode=True,
+    )
 
-        teacher_output = student_model(
+    return dms_state_teacher, dms_state_student, dms_target_frac, dms_target_cr
+
+
+def _run_teacher_forward(
+    model: Qwen3ForCausalLM,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    dms_state_teacher: DMSTrainingStateAux,
+    **kwargs: Any,
+) -> torch.Tensor:
+    """Run teacher forward (no eviction) and return logits."""
+    with torch.no_grad():
+        teacher_output = model(
             input_ids,
             attention_mask,
             dms_state=dms_state_teacher,
-            **forward_fn_kwargs_teacher,
             **kwargs,
         )
-        teacher_logits = teacher_output.logits
+    return teacher_output.logits
 
-    student_output = student_model(
-        input_ids, attention_mask, dms_state=dms_state_student, **forward_fn_kwargs_student, **kwargs
+
+def _run_student_forward(
+    model: Qwen3ForCausalLM,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    dms_state_student: DMSTrainingStateAux,
+    **kwargs: Any,
+) -> Any:
+    """Run student forward (with eviction) and return output object."""
+    return model(
+        input_ids, attention_mask, dms_state=dms_state_student, **kwargs
+    )
+
+
+def distillation_forward(
+    student_model: Qwen3ForCausalLM,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    dms_schedule_fn: Callable[[int], tuple[float, float]],
+    process_index: int,
+    tokenizer: PreTrainedTokenizerBase,
+    current_step: int,
+    grad_acc_step: int,
+    process_vocab_using_chunk: int,
+    **kwargs: Any,
+):
+    """Run the distillation forward pass with the student as its own teacher.
+
+    The teacher run uses eviction disabled (dms_state with dms_teacher_mode=True)
+    to produce reference logits. The student run uses Gumbel-noise-perturbed eviction
+    decisions. Only the student model receives gradients.
+
+    Args:
+        student_model: Student model with DMS adapter.
+        input_ids: Input token IDs.
+        attention_mask: Boolean attention mask (True = not masked).
+        dms_schedule_fn: Callable(step) -> (target_frac_to_close, cr).
+        process_index: Process index in distributed training (for noise seeding).
+        tokenizer: Tokenizer for detecting EOS tokens.
+        current_step: Current global training step.
+        grad_acc_step: Current gradient accumulation step within this step.
+        process_vocab_using_chunk: Chunk size for vocabulary in distillation loss.
+        **kwargs: Additional kwargs passed to both models.
+
+    Returns:
+        Dict with loss, dms_loss, distil_loss, and training metrics.
+    """
+    eos_mask = input_ids != tokenizer.eos_token_id
+    distill_loss_mask = torch.logical_and(attention_mask, eos_mask)
+
+    dms_state_teacher, dms_state_student, dms_target_frac, dms_target_cr = _prepare_dms_states(
+        student_model, input_ids, dms_schedule_fn, process_index, current_step, grad_acc_step
+    )
+
+    teacher_logits = _run_teacher_forward(
+        student_model, input_ids, attention_mask, dms_state_teacher, **kwargs
+    )
+
+    student_output = _run_student_forward(
+        student_model, input_ids, attention_mask, dms_state_student, **kwargs
     )
 
     dms_loss = student_output.dms_loss
@@ -990,6 +1013,7 @@ def distillation_forward(
         dms_closed_frac_detach = dms_closed_frac_detach.mean()
 
     dms_cr = (1 / torch.clamp(1.0 - dms_closed_frac_detach, min=1e-6)).item()
+    seq_len = input_ids.shape[1]
 
     result = {
         "loss": loss,

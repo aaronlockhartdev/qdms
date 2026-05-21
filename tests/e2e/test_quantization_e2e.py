@@ -12,19 +12,15 @@ from pathlib import Path
 
 import pytest
 import torch
-from datasets import Dataset
-from transformers import AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
+from transformers import AutoTokenizer, Qwen3ForCausalLM
 
 # Force single-GPU for this test; bitsandbytes quantized models do not
 # play well with DataParallel.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 from qdms.training.config import TrainingConfig
-from qdms.training.data import DatasetInfo
+from qdms.training.data import DatasetInfo, parse_blend_string
 from qdms.training.train import train
-
-# Register a tiny synthetic dataset for fast testing
-import qdms.training.data as _data_module
 
 
 def _synthetic_filter_fn(_):
@@ -42,7 +38,8 @@ SyntheticTiny = DatasetInfo(
     extract_fn=_synthetic_extract_fn,
     caching_enabled=False,
 )
-_data_module._DATASET_REGISTRY["SyntheticTiny"] = SyntheticTiny
+
+_SYNTHETIC_REGISTRY = {"SyntheticTiny": SyntheticTiny}
 
 
 @pytest.fixture(scope="session")
@@ -138,7 +135,7 @@ hf_trainer:
 
 quantization:
   enabled: true
-  compute_dtype: bfloat16
+  compute_dtype: float32
   double_quant: true
   quant_type: nf4
 """
@@ -149,7 +146,9 @@ quantization:
         cfg = TrainingConfig.from_yaml(config_path)
         assert cfg.quantization.enabled is True
 
-        train(cfg)
+        # Use explicit registry to avoid mutating global state
+        blend_elements = parse_blend_string("SyntheticTiny:1.0", registry=_SYNTHETIC_REGISTRY)
+        train(cfg, dataset_registry=_SYNTHETIC_REGISTRY)
 
         # Verify adapter-only checkpoint was saved
         adapter_path = output_dir / "adapter_model.bin"

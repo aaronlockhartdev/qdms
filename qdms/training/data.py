@@ -397,8 +397,13 @@ _DATASET_REGISTRY: dict[str, DatasetInfo] = {
 }
 
 
-def parse_blend_string(blend_str: str) -> list[DataBlendElement]:
+def parse_blend_string(
+    blend_str: str,
+    registry: dict[str, DatasetInfo] | None = None,
+) -> list[DataBlendElement]:
     """Parse a blend string like "OpenR1Math220k:1.0,MyDataset:0.5" into DataBlendElements."""
+    if registry is None:
+        registry = _DATASET_REGISTRY
     elements = []
     for part in blend_str.split(","):
         part = part.strip()
@@ -407,7 +412,7 @@ def parse_blend_string(blend_str: str) -> list[DataBlendElement]:
         name, weight_str = part.rsplit(":", 1)
         name = name.strip()
         weight = float(weight_str.strip())
-        if name not in _DATASET_REGISTRY:
-            raise ValueError(f"Unknown dataset: {name}. Available: {list(_DATASET_REGISTRY.keys())}")
-        elements.append(DataBlendElement(dataset=_DATASET_REGISTRY[name], weight=weight))
+        if name not in registry:
+            raise ValueError(f"Unknown dataset: {name}. Available: {list(registry.keys())}")
+        elements.append(DataBlendElement(dataset=registry[name], weight=weight))
     return elements

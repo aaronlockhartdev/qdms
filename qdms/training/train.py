@@ -19,12 +19,8 @@ from qdms.core.logging import get_logger
 from qdms.training.config import TrainingConfig
 from qdms.training.data import ConfiguredTokenizer, DataBlend, parse_blend_string
 from qdms.training.engine import (
-    DistillationModelArguments,
-    DMSDMSConfig,
     DMSTrainerState,
-    ModelArguments,
     ModifiedTrainer,
-    distillation_forward,
     dms_schedule,
     get_student_model,
     get_tokenizer,
@@ -34,7 +30,11 @@ from qdms.training.engine import (
 logger = get_logger("Trainer")
 
 
-def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> None:
+def train(
+    cfg: TrainingConfig,
+    resume_from_checkpoint: str | None = None,
+    dataset_registry: dict[str, Any] | None = None,
+) -> None:
     """Run DMS retrofitting training.
 
     Args:
@@ -49,25 +49,8 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
     if dms_cfg.compile_limit is not None:
         setup_compile_limit(dms_cfg.compile_limit)
 
-    model_args = ModelArguments(model_name_or_path=model_cfg.name, dtype=model_cfg.dtype)
-    teacher_args = ModelArguments(model_name_or_path=model_cfg.name, dtype=model_cfg.dtype)
-
-    dist_args = DistillationModelArguments(student=model_args, teacher=teacher_args)
-
-    dms_engine_cfg = DMSDMSConfig(
-        separate_alpha=dms_cfg.separate_alpha,
-        alpha_scale=dms_cfg.alpha_scale,
-        initial_alpha_offset=dms_cfg.initial_alpha_offset,
-        window_size=dms_cfg.window_size,
-        disable_eviction=dms_cfg.disable_eviction,
-        tau=dms_cfg.tau,
-        alpha_per=dms_cfg.alpha_per,
-        paged_attention_block_size=dms_cfg.paged_attention_block_size,
-        preallocate_for_tokens=dms_cfg.preallocate_for_tokens,
-    )
-
     logger.info(f"Loading tokenizer from {model_cfg.name}")
-    tokenizer = get_tokenizer(model_args)
+    tokenizer = get_tokenizer(model_cfg.name)
 
     tokenizer_kwargs = data_cfg.tokenizer_kwargs or {}
     chat_template_kwargs = tokenizer_kwargs.get("chat_template", {})
@@ -80,7 +63,7 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
     )
 
     logger.info("Building data blend")
-    blend_elements = parse_blend_string(data_cfg.blend)
+    blend_elements = parse_blend_string(data_cfg.blend, registry=dataset_registry)
     data_blend = DataBlend(
         data_blend_elements=blend_elements,
         configured_tokenizer=configured_tokenizer,
@@ -99,7 +82,7 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
         )
 
     logger.info("Loading student model")
-    student_model = get_student_model(dist_args, dms_engine_cfg, cfg.quantization)
+    student_model = get_student_model(model_cfg, dms_cfg, cfg.quantization)
 
     trainer_state = DMSTrainerState()
 
@@ -111,24 +94,6 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
 
     training_args = TrainingArguments(**hf_args_dict)
 
-    def data_collator(batch):
-        input_ids = [x["input_ids"] for x in batch]
-        attention_masks = [x["attention_mask"] for x in batch]
-        max_len = max(len(ids) for ids in input_ids)
-
-        padded_input_ids = torch.stack([
-            torch.cat([torch.tensor(ids, dtype=torch.long), torch.zeros(max_len - len(ids), dtype=torch.long)])
-            for ids in input_ids
-        ])
-        padded_attention_mask = torch.stack([
-            torch.cat([torch.tensor(mask, dtype=torch.bool), torch.zeros(max_len - len(mask), dtype=torch.bool)])
-            for mask in attention_masks
-        ])
-        return {
-            "input_ids": padded_input_ids,
-            "attention_mask": padded_attention_mask,
-        }
-
     trainer = ModifiedTrainer(
         trainer_state=trainer_state,
         tokenizer=tokenizer,
@@ -137,7 +102,7 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
         model=student_model,
         args=training_args,
         train_dataset=data_blend,
-        data_collator=data_collator,
+        data_collator=_dms_data_collator,
     )
 
     trainer_state.set_trainer(trainer)
@@ -148,6 +113,26 @@ def train(cfg: TrainingConfig, resume_from_checkpoint: str | None = None) -> Non
     logger.info("Training complete, saving last checkpoint")
     trainer.save_model()
     trainer.save_state()
+
+
+def _dms_data_collator(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+    """Collate a batch of tokenized examples by padding to max length."""
+    input_ids = [x["input_ids"] for x in batch]
+    attention_masks = [x["attention_mask"] for x in batch]
+    max_len = max(len(ids) for ids in input_ids)
+
+    padded_input_ids = torch.stack([
+        torch.cat([torch.tensor(ids, dtype=torch.long), torch.zeros(max_len - len(ids), dtype=torch.long)])
+        for ids in input_ids
+    ])
+    padded_attention_mask = torch.stack([
+        torch.cat([torch.tensor(mask, dtype=torch.bool), torch.zeros(max_len - len(mask), dtype=torch.bool)])
+        for mask in attention_masks
+    ])
+    return {
+        "input_ids": padded_input_ids,
+        "attention_mask": padded_attention_mask,
+    }
 
 
 def resolve_checkpoint(path: str | None, output_dir: str) -> str | None:
