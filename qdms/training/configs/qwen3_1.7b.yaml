@@ -3,7 +3,7 @@
 
 model:
   name: Qwen/Qwen3-1.7B
-  dtype: float32
+  dtype: bfloat16
 
 dms:
   alpha_scale: 100.0
@@ -53,10 +53,11 @@ hf_trainer:
     use_orig_params: true
     sync_module_states: true
     activation_checkpointing: true
+    cpu_ram_efficient_loading: true
   resume_from_checkpoint:       # null = fresh start, "auto" = latest, or explicit path
 
 quantization:
   enabled: true
-  compute_dtype: float32
+  compute_dtype: bfloat16
   double_quant: true
   quant_type: nf4

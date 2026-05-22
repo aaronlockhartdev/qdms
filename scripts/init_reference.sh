@@ -45,4 +45,5 @@ sync_repo() {
 mkdir -p ./reference
 sync_repo "./reference/Model-Optimizer" "https://github.com/NVIDIA/Model-Optimizer.git"
 sync_repo "./reference/nano-vllm" "https://github.com/GeeeekExplorer/nano-vllm.git"
+sync_repo "./reference/peft" "https://github.com/huggingface/peft.git"
 curl --skip-existing -o "./reference/Inference-Time Hyper-Scaling with KV Cache Compression.md" "https://arxiv2md.org/api/markdown?url=https://arxiv.org/abs/2506.05345"

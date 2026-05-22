@@ -1,6 +1,7 @@
 """DMS training engine: model loading, DMS adapter injection, distillation, noise, trainer state."""
 
 import hashlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -86,12 +87,17 @@ def _add_dms_adapter_to_layer(
     """Add DMS eviction adapter parameters to a Qwen3DecoderLayer."""
     num_kv_heads: int = config.num_key_value_heads  # type: ignore
 
+    # Detect the layer's device so injected adapters land on the same GPU as
+    # the backbone weights.  This avoids mixed-device FSDP wrapping errors when
+    # device_map has already placed the model on a non-default CUDA device.
+    layer_device = next(layer.parameters()).device
+
     if dms_cfg.separate_alpha:
         norm_cls = Qwen3RMSNorm
-        layer.dms_proj_alpha_norm = norm_cls(config.hidden_size, eps=config.rms_norm_eps)
+        layer.dms_proj_alpha_norm = norm_cls(config.hidden_size, eps=config.rms_norm_eps).to(layer_device)
         layer.dms_proj_alpha = torch.nn.Linear(
             config.hidden_size, num_kv_heads, bias=config.attention_bias
-        )
+        ).to(layer_device)
         torch.nn.init.zeros_(layer.dms_proj_alpha.weight)
         if layer.dms_proj_alpha.bias is not None:
             torch.nn.init.zeros_(layer.dms_proj_alpha.bias)
@@ -169,8 +175,21 @@ def _make_causal_lm_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
         )
 
         hidden_states = outputs.last_hidden_state
+        # FSDP with CPU offloading can leave activations on CPU while the
+        # sharded lm_head weight reconstructs on GPU.  Always force
+        # hidden_states onto the local compute device before lm_head.
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        target_dev = torch.device(f"cuda:{local_rank}")
+        hidden_states = hidden_states.to(target_dev)
         slice_idx = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(hidden_states[:, slice_idx, :])
+        sliced = hidden_states[:, slice_idx, :]
+        # lm_head is deliberately exempt from FSDP wrapping to avoid a
+        # CheckpointWrapper device-mismatch bug.  With cpu_ram_efficient_loading
+        # enabled, unwrapped parameters stay on CPU.  Manually move lm_head to
+        # the active GPU before use (it is small, so the cost is negligible).
+        if self.lm_head.weight.device != target_dev:
+            self.lm_head = self.lm_head.to(target_dev)
+        logits = self.lm_head(sliced)
 
         loss = None
         if labels is not None:
@@ -518,11 +537,11 @@ def get_student_model(
             bnb_4bit_quant_storage=_dtype_from_string(quant_cfg.compute_dtype),
         )
 
-    # When using FSDP with quantization, load on CPU to let FSDP handle device placement.
-    # BitsAndBytes defaults to device_map="auto" which places on cuda:0 and breaks multi-GPU FSDP.
-    if quant_cfg.enabled:
-        extra_load_kwargs["device_map"] = "cpu"
-
+    # For FSDP + quantization, do NOT set device_map.  The FSDP-QLoRA pattern
+    # (https://huggingface.co/docs/bitsandbytes/en/fsdp_qlora) loads the model
+    # without explicit device placement and relies on
+    # fsdp_cpu_ram_efficient_loading to load weights on CPU and let FSDP
+    # scatter shards across GPUs during wrapping.
     model: Qwen3ForCausalLM = Qwen3ForCausalLM.from_pretrained(
         model_args.name,
         torch_dtype=dtype,
@@ -536,6 +555,15 @@ def get_student_model(
                 param.data.zero_()
 
     model = inject_dms_into_model(model, dms_cfg)
+
+    # Explicitly place the model on the local rank's GPU so FSDP wrapping sees
+    # consistent devices.  accelerate launch sets LOCAL_RANK before the process
+    # starts; distributed is not yet initialized here, so we use the env var.
+    if torch.cuda.is_available() and os.environ.get("LOCAL_RANK") is not None:
+        local_rank = int(os.environ["LOCAL_RANK"])
+        target_device = torch.device(f"cuda:{local_rank}")
+        logger.info(f"Moving model to {target_device} for local rank {local_rank}")
+        model = model.to(target_device)
 
     # Mark as having adapters attached so transformers Trainer allows fine-tuning
     # a quantized model. Our DMS adapters are trainable parameters injected into
@@ -697,26 +725,47 @@ class ModifiedTrainer(Trainer):
         self.add_callback(DMSGradAccCallback(trainer_state))
 
     def create_accelerator_and_postprocess(self) -> None:
-        """Create accelerator and configure FSDP to only wrap trainable adapter layers."""
+        """Create accelerator and configure FSDP to shard both adapters and backbone."""
         super().create_accelerator_and_postprocess()
 
         if self.is_fsdp_enabled:
             import functools
             from torch.distributed.fsdp.wrap import lambda_auto_wrap_policy
 
+            # Grab the unwrapped model so we can recognise lm_head by object identity.
+            base_model = self.model_wrapped if hasattr(self, "model_wrapped") else self.model
+            lm_head_mod = getattr(base_model, "lm_head", None)
+
             def _adapter_wrap_policy(module):
-                # Only wrap leaf modules that have a trainable weight parameter.
-                # This avoids wrapping quantized backbone layers which contain
-                # integer dtype tensors that FSDP cannot flatten.
+                # Wrap all leaf modules that carry a weight tensor.
+                # This includes:
+                #   - DMS adapter Linear layers (trainable)
+                #   - Backbone Linear layers (frozen)
+                #   - Backbone Linear4bit layers (frozen)
+                #
+                # With bnb_4bit_quant_storage=bfloat16, quantized weights are
+                # stored as float tensors, so FSDP can shard Linear4bit layers
+                # alongside regular Linear layers.
+                #
+                # We explicitly skip lm_head because FSDP+CheckpointWrapper
+                # around the final projection causes a device-mismatch bug where
+                # the activation lands on CPU while the reconstructed weight
+                # is on GPU.
+                if module is lm_head_mod:
+                    return False
                 is_leaf = len(list(module.named_children())) == 0
                 has_weight = getattr(module, "weight", None) is not None
-                is_trainable = has_weight and module.weight.requires_grad
-                return is_leaf and is_trainable
+                return is_leaf and has_weight
 
             fsdp_plugin = self.accelerator.state.fsdp_plugin
             fsdp_plugin.auto_wrap_policy = functools.partial(
                 lambda_auto_wrap_policy, lambda_fn=_adapter_wrap_policy
             )
+            # Explicitly exclude lm_head from *any* FSDP management so its
+            # weight stays a normal 2-D parameter and is not flattened into the
+            # root FSDP unit (which would break its shape for F.linear).
+            if lm_head_mod is not None:
+                fsdp_plugin.ignored_modules = [lm_head_mod]
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         input_ids = inputs["input_ids"]
