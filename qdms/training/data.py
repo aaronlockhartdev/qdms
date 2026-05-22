@@ -243,13 +243,14 @@ class DatasetInfo:
             caching_enabled=self.caching_enabled,
         )
 
-    def get_dataset(
+    def load(
         self,
         configured_tokenizer: ConfiguredTokenizer,
         concat_up_to: int | None,
         concat_always_start_new: bool = True,
         shuffle_seed: int | None = None,
     ) -> Dataset:
+        """Load and preprocess this dataset into a HuggingFace Dataset."""
         dataset = self._load_plain_dataset()
         dataset = self._tokenize_dataset(dataset, configured_tokenizer)
         if shuffle_seed is not None:
@@ -263,6 +264,35 @@ class DatasetInfo:
                 concat_always_start_new,
             )
         return dataset
+
+
+class DatasetLoader:
+    """Orchestrates loading a list of DatasetInfo instances into Datasets.
+
+    Encapsulates the tokenizer and preprocessing parameters so that callers
+    do not need to repeat them for every dataset in a blend.
+    """
+
+    def __init__(
+        self,
+        configured_tokenizer: ConfiguredTokenizer,
+        concat_up_to: int | None,
+        shuffle_seed: int | None,
+        concat_always_start_new: bool,
+    ):
+        self.configured_tokenizer = configured_tokenizer
+        self.concat_up_to = concat_up_to
+        self.shuffle_seed = shuffle_seed
+        self.concat_always_start_new = concat_always_start_new
+
+    def load(self, info: DatasetInfo) -> Dataset:
+        """Load a single DatasetInfo into a processed Dataset."""
+        return info.load(
+            configured_tokenizer=self.configured_tokenizer,
+            concat_up_to=self.concat_up_to,
+            shuffle_seed=self.shuffle_seed,
+            concat_always_start_new=self.concat_always_start_new,
+        )
 
 
 @dataclass
@@ -284,54 +314,32 @@ class DataBlend:
     round-robin sampling.
 
     Args:
-        data_blend_elements: List of (dataset, weight) tuples.
-        configured_tokenizer: Tokenizer for encoding.
+        datasets: Pre-loaded HuggingFace Datasets.
+        weights: Blend weight for each dataset (must match length of datasets).
         train_samples: Total number of training samples to produce.
-        seed: Random seed for shuffling.
-        concat_up_to: Concatenate samples to this target length in tokens.
-        concat_always_start_new: If True, discard overflow tokens instead of carrying them.
+        seed: Random seed for shuffling the sample mapping.
     """
 
     def __init__(
         self,
-        data_blend_elements: list[DataBlendElement],
-        configured_tokenizer: ConfiguredTokenizer,
+        datasets: list[Dataset],
+        weights: list[float],
         train_samples: int,
         seed: int = 42,
-        concat_up_to: int | None = None,
-        concat_always_start_new: bool = True,
     ):
-        self.configured_tokenizer = configured_tokenizer
-        logger.info(f"Configured tokenizer: {self.configured_tokenizer}")
-        logger.info(f"Initializing DataBlend with {len(data_blend_elements)} data blend elements")
+        assert len(datasets) == len(weights), "datasets and weights must have the same length"
+        assert all(w > 0 for w in weights), "all weights must be positive"
 
-        self.dataset_weights: list[float] = []
-        self.datasets: list[Dataset] = []
-        self.dataset_iterators: list[int] = []
+        self.datasets = datasets
+        self.dataset_iterators = [0] * len(self.datasets)
 
-        for dbe in tqdm(data_blend_elements, desc="Processing data blend elements"):
-            logger.info(f"Data blend element: {dbe.dataset.get_str_identifier()}")
-            logger.info(f"Data blend element weight: {dbe.weight}")
-            self.dataset_weights.append(dbe.weight)
-            self.datasets.append(
-                dbe.dataset.get_dataset(
-                    configured_tokenizer=self.configured_tokenizer,
-                    concat_up_to=concat_up_to,
-                    shuffle_seed=seed,
-                    concat_always_start_new=concat_always_start_new,
-                )
-            )
-            self.dataset_iterators.append(0)
-
-        self.normalized_weights = np.array(self.dataset_weights, dtype=np.float64)
-        self.normalized_weights /= self.normalized_weights.sum()
+        normalized = np.array(weights, dtype=np.float64)
+        normalized /= normalized.sum()
 
         self.sample_mapping: list[int] = []
-        for i, nw in enumerate(self.normalized_weights):
-            nw = nw.item()
-            self.sample_mapping.append(np.full(int(nw * train_samples), i))  # type: ignore
+        for i, nw in enumerate(normalized):
+            self.sample_mapping.extend([i] * int(nw * train_samples))
 
-        self.sample_mapping = np.concatenate(self.sample_mapping, axis=0)  # type: ignore
         rng = np.random.default_rng(seed=seed)
         rng.shuffle(self.sample_mapping)
 

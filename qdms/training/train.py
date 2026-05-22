@@ -10,24 +10,51 @@ Resuming from checkpoint:
     python -m qdms.training.train --config configs/qwen3_8b.yaml --resume
 """
 
+import os
 from pathlib import Path
+from typing import Any
 
 import torch
 from transformers import TrainingArguments
 
 from qdms.core.logging import get_logger
+from qdms.training.backbones.qwen3 import Qwen3TrainingAdapter
 from qdms.training.config import TrainingConfig
-from qdms.training.data import ConfiguredTokenizer, DataBlend, parse_blend_string
-from qdms.training.engine import (
-    DMSTrainerState,
-    ModifiedTrainer,
-    dms_schedule,
-    get_student_model,
-    get_tokenizer,
-    setup_compile_limit,
-)
+from qdms.training.data import ConfiguredTokenizer, DataBlend, DatasetLoader, parse_blend_string
+from qdms.training.schedule import dms_schedule
+from qdms.training.trainer import DMSTrainerState, ModifiedTrainer
 
 logger = get_logger("Trainer")
+
+
+def setup_compile_limit(compile_limit: int = 72):
+    """Set torch.compile cache size limit for DMS layer compilation."""
+    if torch._dynamo.config.cache_size_limit != compile_limit:
+        logger.info(f"Setting torch.compile cache_size_limit to {compile_limit}")
+        torch._dynamo.config.cache_size_limit = compile_limit
+
+
+def get_student_model(
+    adapter: Qwen3TrainingAdapter,
+    model_cfg: Any,
+    dms_cfg: Any,
+    quant_cfg: Any,
+):
+    """Load and configure a student model for DMS distillation training."""
+    model = adapter.load_model(model_cfg, quant_cfg)
+    model = adapter.prepare_for_dms(model, dms_cfg)
+
+    if torch.cuda.is_available() and os.environ.get("LOCAL_RANK") is not None:
+        local_rank = int(os.environ["LOCAL_RANK"])
+        target_device = torch.device(f"cuda:{local_rank}")
+        logger.info(f"Moving model to {target_device} for local rank {local_rank}")
+        model = model.to(target_device)
+
+    if quant_cfg.enabled:
+        model._hf_peft_config_loaded = True
+
+    model.train()
+    return model
 
 
 def train(
@@ -49,8 +76,10 @@ def train(
     if dms_cfg.compile_limit is not None:
         setup_compile_limit(dms_cfg.compile_limit)
 
+    adapter = Qwen3TrainingAdapter()
+
     logger.info(f"Loading tokenizer from {model_cfg.name}")
-    tokenizer = get_tokenizer(model_cfg.name)
+    tokenizer = adapter.get_tokenizer(model_cfg.name)
 
     tokenizer_kwargs = data_cfg.tokenizer_kwargs or {}
     chat_template_kwargs = tokenizer_kwargs.get("chat_template", {})
@@ -64,13 +93,18 @@ def train(
 
     logger.info("Building data blend")
     blend_elements = parse_blend_string(data_cfg.blend, registry=dataset_registry)
-    data_blend = DataBlend(
-        data_blend_elements=blend_elements,
+    loader = DatasetLoader(
         configured_tokenizer=configured_tokenizer,
+        concat_up_to=data_cfg.max_length,
+        shuffle_seed=trainer_cfg.seed,
+        concat_always_start_new=data_cfg.concat_always_start_new,
+    )
+    datasets = [loader.load(element.dataset) for element in blend_elements]
+    data_blend = DataBlend(
+        datasets=datasets,
+        weights=[element.weight for element in blend_elements],
         train_samples=data_cfg.train_samples,
         seed=trainer_cfg.seed,
-        concat_up_to=data_cfg.max_length,
-        concat_always_start_new=data_cfg.concat_always_start_new,
     )
 
     def make_dms_schedule(step: int) -> tuple[float, float]:
@@ -82,7 +116,7 @@ def train(
         )
 
     logger.info("Loading student model")
-    student_model = get_student_model(model_cfg, dms_cfg, cfg.quantization)
+    student_model = get_student_model(adapter, model_cfg, dms_cfg, cfg.quantization)
 
     trainer_state = DMSTrainerState()
 
@@ -99,6 +133,7 @@ def train(
         tokenizer=tokenizer,
         dms_schedule_fn=make_dms_schedule,
         process_vocab_using_chunk=data_cfg.process_vocab_using_chunk,
+        adapter=adapter,
         model=student_model,
         args=training_args,
         train_dataset=data_blend,

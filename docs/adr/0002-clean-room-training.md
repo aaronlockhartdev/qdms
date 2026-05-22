@@ -15,7 +15,7 @@ A secondary benefit is architectural integration: starting from scratch lets us 
 **What "heavy reference" means in practice:**
 
 - Data structures and algorithms (DMS schedule, Gumbel noise seeding, compression loss) are adopted — these are published in the DMS paper and are not license-encumbered.
-- File structure and class names may mirror NVIDIA's for developer familiarity (e.g., `qdms/training/data.py`, `qdms/training/engine.py`).
+- File structure and class names may mirror NVIDIA's for developer familiarity (e.g., `qdms/training/data.py`). The former `engine.py` has been split into deep, single-concern modules: `losses.py`, `schedule.py`, `trainer.py`, `backbone_adapter.py`, and `backbones/qwen3.py`.
 - Config file format (YAML with `model:`, `dms:`, `data:`, `hf_trainer:` sections) is adopted — config schemas are interfaces, not copyrightable implementation.
 - Actual source lines are not copied from NVIDIA's files. Every line of code is written fresh.
 

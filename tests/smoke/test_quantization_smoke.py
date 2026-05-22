@@ -11,8 +11,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 
-from qdms.training.config import QuantizationConfig, TrainingConfig
-from qdms.training.engine import get_student_model
+from transformers.models.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+
+from qdms.training.backbones.qwen3 import Qwen3TrainingAdapter
+from qdms.training.config import ModelConfig, QuantizationConfig, TrainingConfig
+from qdms.training.train import get_student_model
 
 
 @pytest.mark.smoke
@@ -49,10 +52,11 @@ quantization:
 
 
 @pytest.mark.smoke
-@patch("qdms.training.engine.Qwen3ForCausalLM.from_pretrained")
+@patch("qdms.training.backbones.qwen3.Qwen3ForCausalLM.from_pretrained")
 def test_student_model_quantization_bitsandbytes(mock_from_pretrained):
     """get_student_model passes BitsAndBytesConfig when quantization is enabled."""
     mock_model = MagicMock()
+    mock_model.__class__ = Qwen3ForCausalLM
     mock_model.named_parameters.return_value = []
     mock_model.model.layers = []
     mock_model.config = MagicMock()
@@ -77,11 +81,10 @@ def test_student_model_quantization_bitsandbytes(mock_from_pretrained):
     dms_cfg.paged_attention_block_size = 64
     dms_cfg.preallocate_for_tokens = 128
 
-    from qdms.training.engine import ModelArguments
+    model_cfg = ModelConfig(name="fake/model", dtype="bfloat16")
+    adapter = Qwen3TrainingAdapter()
 
-    model_args = ModelArguments(model_name_or_path="fake/model", dtype="bfloat16")
-
-    _ = get_student_model(model_args, dms_cfg, quant_cfg)
+    _ = get_student_model(adapter, model_cfg, dms_cfg, quant_cfg)
 
     call_kwargs = mock_from_pretrained.call_args.kwargs
     assert "quantization_config" in call_kwargs

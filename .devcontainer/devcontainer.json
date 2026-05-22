@@ -6,12 +6,12 @@
         "--gpus", "all"
     ],
     "hostRequirements": {
-        "gpu": "optional" 
+        "gpu": "optional"
     },
     "features": {
         "ghcr.io/devcontainers/features/nvidia-cuda:3": {
             "installToolkit": true,
-            "cudaVersion": "12.8"
+            "cudaVersion": "13.0"
         },
         "ghcr.io/devcontainers-extra/features/uv:1": {}
     },
