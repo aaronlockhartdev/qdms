@@ -129,7 +129,9 @@ class ModifiedTrainer(Trainer):
             from torch.distributed.fsdp.wrap import lambda_auto_wrap_policy
 
             # Grab the unwrapped model so we can recognise lm_head by object identity.
-            base_model = self.model_wrapped if hasattr(self, "model_wrapped") else self.model
+            base_model = (
+                self.model_wrapped if hasattr(self, "model_wrapped") else self.model
+            )
             lm_head_mod = getattr(base_model, "lm_head", None)
 
             def _adapter_wrap_policy(module):
@@ -163,10 +165,14 @@ class ModifiedTrainer(Trainer):
             if lm_head_mod is not None:
                 fsdp_plugin.ignored_modules = [lm_head_mod]
 
-    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+    def compute_loss(
+        self, model, inputs, return_outputs=False, num_items_in_batch=None
+    ):
         input_ids = inputs["input_ids"]
         attention_mask = inputs["attention_mask"]
-        extra = {k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")}
+        extra = {
+            k: v for k, v in inputs.items() if k not in ("input_ids", "attention_mask")
+        }
 
         result = distillation_forward(
             student_model=model,
@@ -210,7 +216,9 @@ class ModifiedTrainer(Trainer):
 
         save_path = os.path.join(output_dir, "adapter_model.bin")
         torch.save(adapter_state_dict, save_path)
-        logger.info(f"Saved adapter weights to {save_path} ({len(adapter_state_dict)} tensors)")
+        logger.info(
+            f"Saved adapter weights to {save_path} ({len(adapter_state_dict)} tensors)"
+        )
 
     def log(self, logs: dict[str, float], start_time: float | None = None):
         custom_logs = dict(**self.trainer_state.logs)
@@ -218,7 +226,9 @@ class ModifiedTrainer(Trainer):
         values = [custom_logs[key] for key in names]
 
         if dist.is_initialized():
-            values = torch.tensor(values, dtype=torch.float32, device=torch.cuda.current_device())
+            values = torch.tensor(
+                values, dtype=torch.float32, device=torch.cuda.current_device()
+            )
             dist.all_reduce(values, op=dist.ReduceOp.AVG)
             values = values.tolist()
 
@@ -248,7 +258,12 @@ def _prepare_dms_states(
     num_kv_heads: int = model.config.num_key_value_heads  # type: ignore
     seq_len = input_ids.shape[1]
 
-    kv_cache_shape: tuple[int, int, int, int] = (num_layers, batch_size, num_kv_heads, seq_len)
+    kv_cache_shape: tuple[int, int, int, int] = (
+        num_layers,
+        batch_size,
+        num_kv_heads,
+        seq_len,
+    )
 
     dms_state_student = DMSTrainingStateAux(
         target_frac_to_close=dms_target_frac,
@@ -262,7 +277,9 @@ def _prepare_dms_states(
     )
 
     dist_obj = get_gumbel_dist(dtype=torch.bfloat16, device=input_ids.device)
-    dms_state_student.noise = get_dms_noise(dist_obj, input_ids.device, dms_state_student)
+    dms_state_student.noise = get_dms_noise(
+        dist_obj, input_ids.device, dms_state_student
+    )
 
     dms_state_teacher = DMSTrainingStateAux(
         target_frac_to_close=None,
@@ -314,8 +331,15 @@ def distillation_forward(
     eos_mask = input_ids != tokenizer.eos_token_id
     distill_loss_mask = torch.logical_and(attention_mask, eos_mask)
 
-    dms_state_teacher, dms_state_student, dms_target_frac, dms_target_cr = _prepare_dms_states(
-        student_model, input_ids, dms_schedule_fn, process_index, current_step, grad_acc_step
+    dms_state_teacher, dms_state_student, dms_target_frac, dms_target_cr = (
+        _prepare_dms_states(
+            student_model,
+            input_ids,
+            dms_schedule_fn,
+            process_index,
+            current_step,
+            grad_acc_step,
+        )
     )
 
     teacher_logits = _run_teacher_forward(
@@ -361,9 +385,13 @@ def distillation_forward(
         "loss": loss,
         "dms_loss": dms_loss.detach(),
         "distil_loss": distil_loss.detach(),
-        "dms_target_frac": torch.tensor(dms_target_frac, dtype=torch.float32, device=loss.device),
+        "dms_target_frac": torch.tensor(
+            dms_target_frac, dtype=torch.float32, device=loss.device
+        ),
         "dms_closed_frac": dms_closed_frac_detach,
-        "dms_target_cr": torch.tensor(dms_target_cr, dtype=torch.float32, device=loss.device),
+        "dms_target_cr": torch.tensor(
+            dms_target_cr, dtype=torch.float32, device=loss.device
+        ),
         "dms_cr": torch.tensor(dms_cr, dtype=torch.float32, device=loss.device),
         "input_tokens": torch.tensor(seq_len, dtype=torch.int32, device=loss.device),
         "detached_lm_loss": lm_loss_detach,
@@ -400,6 +428,4 @@ def _run_student_forward(
     **kwargs: Any,
 ) -> Any:
     """Run student forward (with eviction) and return output object."""
-    return model(
-        input_ids, attention_mask, dms_state=dms_state_student, **kwargs
-    )
+    return model(input_ids, attention_mask, dms_state=dms_state_student, **kwargs)

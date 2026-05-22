@@ -7,7 +7,7 @@ import torch
 from qdms.core import DMSTrainingStateAux
 
 
-def get_gumbel_dist(dtype, device):
+def get_gumbel_dist(dtype: torch.dtype, device: torch.device):
     return torch.distributions.gumbel.Gumbel(
         loc=torch.tensor(0.0, dtype=dtype, device=device),
         scale=torch.tensor(1.0, dtype=dtype, device=device),

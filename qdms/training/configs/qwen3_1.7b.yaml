@@ -57,7 +57,7 @@ hf_trainer:
   resume_from_checkpoint:       # null = fresh start, "auto" = latest, or explicit path
 
 quantization:
-  enabled: true
+  enabled: false
   compute_dtype: bfloat16
   double_quant: true
   quant_type: nf4

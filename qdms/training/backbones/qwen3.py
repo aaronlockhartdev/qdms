@@ -15,13 +15,16 @@ from transformers.models.qwen3.modeling_qwen3 import (
     Qwen3DecoderLayer,
     Qwen3ForCausalLM,
     Qwen3RMSNorm,
+    apply_rotary_pos_emb,
 )
 
 from qdms.core import (
     DMSBaseModelOutputWithPastAndCR,
     DMSCache,
     DMSCausalLMOutputWithPastAndCR,
+    Mode,
 )
+from qdms.core.attention import dms_attention_train_mode
 from qdms.core.gating import get_gating_with_noise
 from qdms.core.logging import get_logger
 from qdms.training.backbone_adapter import BackboneAdapter
@@ -102,22 +105,22 @@ class Qwen3TrainingAdapter(BackboneAdapter):
 
             orig_attn_forward = layer.self_attn.forward  # type: ignore
             layer.self_attn.forward = self._make_attention_forward_dms_aware(
-                orig_attn_forward, config, dms_cfg, layer_idx
+                config, dms_cfg, layer_idx
             ).__get__(layer.self_attn, type(layer.self_attn))
 
             orig_layer_forward = layer.forward
             layer.forward = self._make_decoder_layer_forward_dms_aware(
-                orig_layer_forward, config, dms_cfg
+                config, dms_cfg
             ).__get__(layer, type(layer))
 
         orig_model_forward = model.model.forward
         model.model.forward = self._make_model_forward_dms_aware(
-            orig_model_forward, type(model.model), config, dms_cfg
+            config, dms_cfg
         ).__get__(model.model, type(model.model))
 
         orig_lm_forward = model.forward
         model.forward = self._make_causal_lm_forward_dms_aware(
-            orig_lm_forward, type(model), config, dms_cfg
+            config, dms_cfg
         ).__get__(model, type(model))
 
         disabled_grad, enabled_grad = self.configure_gradients(model)
@@ -174,12 +177,8 @@ class Qwen3TrainingAdapter(BackboneAdapter):
         layer.self_attn.dms_tau = dms_cfg.tau
         layer.self_attn.dms_alpha_per = dms_cfg.alpha_per
 
-        for name, param in layer.named_parameters():
-            if "dms_proj_alpha" in name or "dms_" in name:
-                param.requires_grad = True
-
     @staticmethod
-    def _make_causal_lm_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
+    def _make_causal_lm_forward_dms_aware(config, dms_cfg):
         def new_model_forward(
             self,
             input_ids=None,
@@ -194,7 +193,6 @@ class Qwen3TrainingAdapter(BackboneAdapter):
             dms_state=None,
             **kwargs,
         ):
-            from qdms.core import Mode
 
             if (use_cache and past_key_values is None) or (
                 past_key_values is not None and not isinstance(past_key_values, DMSCache)
@@ -267,7 +265,7 @@ class Qwen3TrainingAdapter(BackboneAdapter):
         return new_model_forward
 
     @staticmethod
-    def _make_model_forward_dms_aware(orig_forward, layer_cls, config, dms_cfg):
+    def _make_model_forward_dms_aware(config, dms_cfg):
         def new_model_forward(
             self,
             input_ids=None,
@@ -343,7 +341,7 @@ class Qwen3TrainingAdapter(BackboneAdapter):
         return new_model_forward
 
     @staticmethod
-    def _make_decoder_layer_forward_dms_aware(orig_forward, config, dms_cfg):
+    def _make_decoder_layer_forward_dms_aware(config, dms_cfg):
         def new_forward(
             self,
             hidden_states,
@@ -391,7 +389,7 @@ class Qwen3TrainingAdapter(BackboneAdapter):
         return new_forward
 
     @staticmethod
-    def _make_attention_forward_dms_aware(orig_forward, config, dms_cfg, layer_idx: int):
+    def _make_attention_forward_dms_aware(config, dms_cfg, layer_idx: int):
         def new_forward(
             self,
             pre_attn_norm_hidden_states: torch.Tensor,
@@ -403,9 +401,6 @@ class Qwen3TrainingAdapter(BackboneAdapter):
             dms_state=None,
             **kwargs,
         ):
-            from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
-            from qdms.core.attention import dms_attention_train_mode
-
             head_dim = self.head_dim
             batch, seq_len, _ = post_attn_norm_hidden_states.size()
             num_kv_heads = config.num_key_value_heads

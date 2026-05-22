@@ -28,6 +28,10 @@ _Avoid_: "base model" (ambiguous with "base model class"), "foundation model"
 The small set of trainable parameters (projection layers + norms) added to each attention layer that predict eviction decisions. All other model weights remain frozen.
 _Avoid_: "eviction head", "DMS layer" (the adapter augments existing layers, it doesn't replace them)
 
+**BackboneAdapter**:
+The protocol / seam that encapsulates model-family-specific DMS retrofitting logic: backbone loading, adapter injection, forward-method wrapping, gradient configuration, and tokenizer loading. Each supported model family (e.g., Qwen3) implements one concrete `BackboneAdapter`. The generic training engine consumes the adapter through this interface, so adding a new backbone means writing a single adapter, not editing the engine.
+_Avoid_: "model builder" (too generic), "model wrapper" (implies a thin wrapper; an adapter may substantially rewrite forward passes)
+
 **Retrofitting**:
 The process of post-training a pre-trained LLM to add DMS capability, using logit distillation from the same model with eviction disabled.
 _Avoid_: "fine-tuning" (retrofitting adds new capability; fine-tuning adjusts existing behavior)
@@ -51,6 +55,7 @@ _Avoid_: "heterogeneous sparsity" (too vague)
 ## Relationships
 
 - A **backbone model** undergoes **retrofitting** to become a DMS-capable model
+- A **BackboneAdapter** drives **retrofitting** for a specific model family (e.g., Qwen3)
 - **Retrofitting** adds an **adapter** to each attention layer of the **backbone**
 - Each **adapter** produces per-token **eviction decisions (α)**
 - An eviction decision delays execution by the **sliding window (w)** tokens
@@ -61,12 +66,19 @@ _Avoid_: "heterogeneous sparsity" (too vague)
 ## Modules
 
 - **`qdms.core`** — Shared DMS primitives used by both modules: combined paged+contiguous cache, eviction-aware gating, attention dispatch (FlexAttention training mode), Gumbel-sigmoid gating, training state types.
-- **`qdms.training`** — DMS adapter retrofitting pipeline: YAML config, multi-dataset blending, logit distillation loss, DMS schedule (linear CR ramp), HuggingFace Trainer integration. Install with `uv sync --extra training`.
+- **`qdms.training`** — DMS adapter retrofitting pipeline, split into deep single-concern modules:
+  - `config` — YAML schema (`model:`, `dms:`, `data:`, `hf_trainer:` sections).
+  - `data` — `DatasetLoader` and `DataBlend` for multi-dataset loading, tokenization, and weighted interleaving.
+  - `losses` — Logit distillation (forward KL) and language-modeling cross-entropy.
+  - `schedule` — Linear CR ramp and deterministic Gumbel-noise generation.
+  - `trainer` — `ModifiedTrainer` (HF Trainer subclass), `DMSTrainerState`, gradient-accumulation callback.
+  - `backbone_adapter` — `BackboneAdapter` protocol; `backbones.qwen3` is the first concrete adapter.
+  Install with `uv sync --extra training`.
 - **`qdms.inference`** — DMS-aware inference serving engine built from nano-vllm. Install with `uv sync --extra inference`.
 
 ## Flagged ambiguities
 
-- **Weight quantization scheme**: Undecided. Backbone model quantization (GPTQ, AWQ, bitsandbytes, or custom) will be added after full-precision training pipeline is proven.
+- **Weight quantization scheme**: Training uses `bitsandbytes` 4-bit NF4 (verified working). Inference-side quantization (GPTQ, AWQ, AQUA-KV, or custom) is undecided and deferred until the inference engine implements DMS eviction.
 - **AQUA-KV integration order**: DMS eviction + AQUA-KV KV cache quantization is planned but deferred until DMS is mature. The interaction between per-head variable-length KV and AQUA-KV's layer-predictive linear models needs design work.
 
 ## Example dialogue

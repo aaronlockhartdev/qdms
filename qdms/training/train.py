@@ -18,6 +18,7 @@ import torch
 from transformers import TrainingArguments
 
 from qdms.core.logging import get_logger
+from qdms.training.backbone_adapter import BackboneAdapter
 from qdms.training.backbones.qwen3 import Qwen3TrainingAdapter
 from qdms.training.config import TrainingConfig
 from qdms.training.data import ConfiguredTokenizer, DataBlend, DatasetLoader, parse_blend_string
@@ -35,7 +36,7 @@ def setup_compile_limit(compile_limit: int = 72):
 
 
 def get_student_model(
-    adapter: Qwen3TrainingAdapter,
+    adapter: BackboneAdapter,
     model_cfg: Any,
     dms_cfg: Any,
     quant_cfg: Any,

@@ -45,7 +45,10 @@ def _load_or_create_cached_dataset(
 ) -> Dataset:
     if caching_enabled and cache_path.exists():
         logger.info(f"Loading {description} from cache: {cache_path}")
-        return cast(Dataset, load_from_disk(str(cache_path)))
+        try:
+            return cast(Dataset, load_from_disk(str(cache_path)))
+        except FileNotFoundError:
+            logger.warning(f"Cache directory exists but is invalid; recreating: {cache_path}")
 
     logger.info(f"Processing {description}")
     dataset = create_fn()
@@ -223,7 +226,7 @@ class DatasetInfo:
                     full_encoded = current_context["encoded_prompt"]
                     current_context["encoded_prompt_untrimmed"] = full_encoded
                     current_context["encoded_prompt"] = full_encoded[:concat_up_to]
-                    concatenated_samples.append(current_context)
+                    concatenated_samples.append(dict(current_context))
 
                     remaining_tokens = full_encoded[concat_up_to:]
                     current_context = {"prompt": "", "encoded_prompt": [], "num_samples": 0}
